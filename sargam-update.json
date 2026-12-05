@@ -1,11 +1,11 @@
 {
-  "versionCode": 1,
-  "versionName": "0.6.0",
-  "apkUrl": "./downloads/app-foss-debug.apk",
+  "versionCode": 155,
+  "versionName": "13.6.6",
+  "apkUrl": "./downloads/app-universal-foss-debug.apk",
   "releaseNotes": [
-    "Sargam FOSS build",
+    "Sargam 13.6.6 release",
     "Full-length music streaming",
-    "Performance and playback improvements"
+    "Performance and playback stability"
   ],
   "forceUpdate": false
 }

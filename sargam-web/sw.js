@@ -1,12 +1,18 @@
-const CACHE_NAME = 'sargam-cache-v1';
+const CACHE_NAME = 'sargam-cache-v8';
 const urlsToCache = [
   './',
   './index.html',
   './css/style.css',
+  './css/liquid-glass.css',
+  './js/audius.js',
+  './js/data.js',
   './js/app.js',
   './js/player.js',
   './js/ui.js',
+  './assets/logo.svg',
   './assets/sargam-icon.png',
+  './assets/sargam-icon-192.png',
+  './assets/sargam-icon-512.png',
   './assets/ic_launcher-playstore.png'
 ];
 
@@ -33,9 +39,23 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
+
+  const url = new URL(event.request.url);
+  if (url.origin !== self.location.origin || url.pathname.endsWith('.apk')) {
+    return;
+  }
+
+  // Network-First so users always receive the latest website & update.json immediately
   event.respondWith(
-    caches.match(event.request).then((response) => {
-      return response || fetch(event.request);
-    })
+    fetch(event.request)
+      .then((response) => {
+        if (response && response.status === 200) {
+          const responseClone = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, responseClone));
+        }
+        return response;
+      })
+      .catch(() => caches.match(event.request))
   );
 });

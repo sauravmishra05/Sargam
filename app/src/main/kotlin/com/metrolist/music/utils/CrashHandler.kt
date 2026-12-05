@@ -11,6 +11,7 @@ import android.os.Build
 import com.metrolist.music.BuildConfig
 import com.metrolist.music.ui.screens.CrashActivity
 import timber.log.Timber
+import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
 import kotlin.system.exitProcess
@@ -25,15 +26,23 @@ class CrashHandler private constructor(
     override fun uncaughtException(thread: Thread, throwable: Throwable) {
         try {
             val crashLog = buildCrashLog(throwable)
-            Timber.e(throwable, "App crashed")
-            
+            Timber.tag("CrashHandler").e(throwable, "App crashed on thread: ${thread.name}")
+
+            // Persist crash log to file
+            try {
+                val crashFile = File(applicationContext.filesDir, "latest_crash.txt")
+                crashFile.writeText(crashLog)
+            } catch (e: Exception) {
+                Timber.tag("CrashHandler").e(e, "Failed to save crash log to file")
+            }
+
             // Launch crash activity
             val intent = Intent(applicationContext, CrashActivity::class.java).apply {
                 putExtra(EXTRA_CRASH_LOG, crashLog)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             }
             applicationContext.startActivity(intent)
-            
+
             // Kill the current process
             android.os.Process.killProcess(android.os.Process.myPid())
             exitProcess(1)

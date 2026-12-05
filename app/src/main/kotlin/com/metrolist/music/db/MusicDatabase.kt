@@ -17,6 +17,7 @@ import androidx.room.RenameColumn
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
+import androidx.room.withTransaction
 import androidx.room.migration.AutoMigrationSpec
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -79,14 +80,8 @@ class MusicDatabase(
         }
 
     suspend fun withTransaction(block: suspend MusicDatabase.() -> Unit) =
-        with(delegate) {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runInTransaction {
-                    kotlinx.coroutines.runBlocking {
-                        block(this@MusicDatabase)
-                    }
-                }
-            }
+        delegate.withTransaction {
+            block(this@MusicDatabase)
         }
 
     fun close() = delegate.close()
@@ -205,7 +200,7 @@ abstract class InternalDatabase : RoomDatabase() {
                 .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
                 .setTransactionExecutor(
                     java.util.concurrent.Executors
-                        .newFixedThreadPool(4),
+                        .newSingleThreadExecutor(),
                 ).setQueryExecutor(
                     java.util.concurrent.Executors
                         .newFixedThreadPool(4),
@@ -246,10 +241,10 @@ abstract class InternalDatabase : RoomDatabase() {
 
 private fun applyPragmaSettings(db: SupportSQLiteDatabase) {
     try {
-        db.query("PRAGMA busy_timeout = 60000").close()
-        db.query("PRAGMA cache_size = -16000").close()
-        db.query("PRAGMA wal_autocheckpoint = 1000").close()
-        db.query("PRAGMA synchronous = NORMAL").close()
+        db.execSQL("PRAGMA busy_timeout = 60000")
+        db.execSQL("PRAGMA cache_size = -16000")
+        db.execSQL("PRAGMA wal_autocheckpoint = 1000")
+        db.execSQL("PRAGMA synchronous = NORMAL")
     } catch (e: Exception) {
         Timber.tag("MusicDatabase").e(e, "Failed to set PRAGMA settings")
     }

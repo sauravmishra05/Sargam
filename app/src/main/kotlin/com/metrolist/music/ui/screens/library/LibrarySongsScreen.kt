@@ -88,6 +88,7 @@ import com.metrolist.music.ui.component.SongListItem
 import com.metrolist.music.ui.component.SortHeader
 import com.metrolist.music.ui.menu.SongMenu
 import com.metrolist.music.ui.utils.isScrollingUp
+import com.metrolist.music.utils.LocalAudioScanner
 import com.metrolist.music.utils.rememberEnumPreference
 import com.metrolist.music.utils.rememberPreference
 import com.metrolist.music.viewmodels.LibrarySongsViewModel
@@ -115,6 +116,48 @@ fun LibrarySongsScreen(
     val isPlaying by playerConnection.isEffectivelyPlaying.collectAsStateWithLifecycle()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+
+    val isScanningLocalAudio by viewModel.isScanningLocalAudio.collectAsStateWithLifecycle()
+    val localAudioScanCount by viewModel.localAudioScanCount.collectAsStateWithLifecycle()
+    val localAudioScanError by viewModel.localAudioScanError.collectAsStateWithLifecycle()
+    val localAudioScanCompleted by viewModel.localAudioScanCompleted.collectAsStateWithLifecycle()
+
+    val audioPermission = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+        android.Manifest.permission.READ_MEDIA_AUDIO
+    } else {
+        android.Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (isGranted) {
+            viewModel.scanLocalAudio()
+        } else {
+            Toast.makeText(context, "Permission required to scan local music", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun triggerLocalScan() {
+        if (isScanningLocalAudio) return
+        if (LocalAudioScanner.hasAudioPermission(context)) {
+            viewModel.scanLocalAudio()
+        } else {
+            audioPermissionLauncher.launch(audioPermission)
+        }
+    }
+
+    LaunchedEffect(localAudioScanCompleted, localAudioScanCount, localAudioScanError) {
+        if (localAudioScanCompleted && localAudioScanCount != null) {
+            val count = localAudioScanCount ?: 0
+            val msg = if (count > 0) "Discovered $count local songs" else "No new local songs found"
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            viewModel.resetScanState()
+        } else if (localAudioScanError != null) {
+            Toast.makeText(context, localAudioScanError, Toast.LENGTH_SHORT).show()
+            viewModel.resetScanState()
+        }
+    }
 
     val (sortType, onSortTypeChange) =
         rememberEnumPreference(
@@ -437,14 +480,38 @@ fun LibrarySongsScreen(
                     )
 
                     IconButton(
+                        onClick = { triggerLocalScan() },
+                        enabled = !isScanningLocalAudio,
+                        modifier = Modifier.padding(start = 4.dp).size(40.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.refresh),
+                            contentDescription = "Scan Local Music",
+                        )
+                    }
+
+                    IconButton(
                         onClick = { isSearchActive = true },
-                        modifier = Modifier.padding(start = 8.dp, end = 8.dp).size(40.dp),
+                        modifier = Modifier.padding(start = 4.dp, end = 8.dp).size(40.dp),
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.search),
                             contentDescription = stringResource(R.string.search),
                         )
                     }
+                }
+            }
+
+            if (isScanningLocalAudio) {
+                item(
+                    key = "scan_progress",
+                    contentType = CONTENT_TYPE_HEADER,
+                ) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                    )
                 }
             }
 
@@ -459,7 +526,7 @@ fun LibrarySongsScreen(
 
             itemsIndexed(
                 items = filteredSongs,
-                key = { index, item -> "${item.song.id}_$index" },
+                key = { _, item -> item.id },
                 contentType = { _, _ -> CONTENT_TYPE_SONG },
             ) { index, song ->
                 SongListItem(

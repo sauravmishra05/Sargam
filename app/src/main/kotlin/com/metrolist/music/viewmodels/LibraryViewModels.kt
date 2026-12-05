@@ -51,12 +51,15 @@ import com.metrolist.music.extensions.matchesNormalizedQuery
 import com.metrolist.music.extensions.normalizeForSearch
 import com.metrolist.music.extensions.toEnum
 import com.metrolist.music.playback.DownloadUtil
+import com.metrolist.music.utils.LocalAudioRoomSync
+import com.metrolist.music.utils.LocalAudioScanner
 import com.metrolist.music.utils.PodcastRefreshTrigger
 import com.metrolist.music.utils.SyncUtils
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.reportException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,6 +73,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import timber.log.Timber
 import java.time.Duration
 import java.time.LocalDateTime
 import javax.inject.Inject
@@ -78,8 +82,8 @@ import javax.inject.Inject
 class LibrarySongsViewModel
 @Inject
 constructor(
-    @ApplicationContext context: Context,
-    database: MusicDatabase,
+    @ApplicationContext private val context: Context,
+    private val database: MusicDatabase,
     downloadUtil: DownloadUtil,
     private val syncUtils: SyncUtils,
 ) : ViewModel() {
@@ -89,8 +93,60 @@ constructor(
         .debounce(300)
         .stateIn(viewModelScope, SharingStarted.Lazily, "")
 
+    private val _isScanningLocalAudio = MutableStateFlow(false)
+    val isScanningLocalAudio: StateFlow<Boolean> = _isScanningLocalAudio.asStateFlow()
+
+    private val _localAudioScanCount = MutableStateFlow<Int?>(null)
+    val localAudioScanCount: StateFlow<Int?> = _localAudioScanCount.asStateFlow()
+
+    private val _localAudioScanError = MutableStateFlow<String?>(null)
+    val localAudioScanError: StateFlow<String?> = _localAudioScanError.asStateFlow()
+
+    private val _localAudioScanCompleted = MutableStateFlow(false)
+    val localAudioScanCompleted: StateFlow<Boolean> = _localAudioScanCompleted.asStateFlow()
+
     fun updateSearchQuery(query: String) {
         _searchQuery.value = query
+    }
+
+    fun scanLocalAudio() {
+        if (!_isScanningLocalAudio.compareAndSet(expect = false, update = true)) {
+            return
+        }
+
+        if (!LocalAudioScanner.hasAudioPermission(context)) {
+            _isScanningLocalAudio.value = false
+            _localAudioScanError.value = "Audio storage permission not granted"
+            return
+        }
+
+        _localAudioScanCount.value = null
+        _localAudioScanError.value = null
+        _localAudioScanCompleted.value = false
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val scannedItems = LocalAudioScanner.scanLocalAudio(context, parseLosslessHeaders = true)
+                if (scannedItems.isNotEmpty()) {
+                    LocalAudioRoomSync.syncLocalAudioWithRoom(database, scannedItems)
+                }
+                _localAudioScanCount.value = scannedItems.size
+                _localAudioScanCompleted.value = true
+                Timber.tag("LibrarySongsViewModel").d("Local audio scan completed: ${scannedItems.size} items")
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                Timber.tag("LibrarySongsViewModel").e(e, "Local audio scan failed")
+                _localAudioScanError.value = e.message ?: "Scan failed"
+            } finally {
+                _isScanningLocalAudio.value = false
+            }
+        }
+    }
+
+    fun resetScanState() {
+        _localAudioScanCount.value = null
+        _localAudioScanError.value = null
+        _localAudioScanCompleted.value = false
     }
 
     val allSongs =

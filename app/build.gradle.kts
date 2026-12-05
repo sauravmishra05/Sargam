@@ -22,12 +22,6 @@ if (localPropertiesFile.exists()) {
 val baseApplicationId = "com.metrolist.music"
 val applicationIdOverride = System.getenv("METROLIST_APPLICATION_ID")?.takeIf { it.isNotBlank() }
 val appNameOverride = System.getenv("METROLIST_APP_NAME")?.takeIf { it.isNotBlank() }
-val buildCommit =
-    System.getenv("METROLIST_BUILD_COMMIT")
-        ?.trim()
-        ?.takeIf { it.matches(Regex("[0-9a-fA-F]{7,40}")) }
-        ?.take(7)
-        ?.lowercase()
 val debugKeystorePathOverride = System.getenv("METROLIST_DEBUG_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
 val debugKeystorePassword = System.getenv("METROLIST_DEBUG_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() } ?: "android"
 val debugKeyAlias = System.getenv("METROLIST_DEBUG_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "androiddebugkey"
@@ -37,6 +31,7 @@ val workflowDebugKeystoreFile = debugKeystorePathOverride?.let(::file)
 
 plugins {
     id("com.android.application")
+    id("com.google.gms.google-services")
     alias(libs.plugins.hilt)
     alias(libs.plugins.kotlin.ksp)
     alias(libs.plugins.compose.compiler)
@@ -105,16 +100,17 @@ android {
 
     defaultConfig {
         applicationId = applicationIdOverride ?: baseApplicationId
+
         minSdk = 26
         targetSdk = 36
-        versionCode = 156
-        versionName = "13.6.3"
-        val baseVersionName = requireNotNull(versionName)
-        buildConfigField("String", "BASE_VERSION_NAME", "\"$baseVersionName\"")
-        buildCommit?.let { versionName = "$baseVersionName+$it" }
+        versionCode = 155
+        versionName = "13.6.6"
         resValue("string", "app_name", appNameOverride ?: "Sargam")
 
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "ARCHITECTURE", "\"universal\"")
+        buildConfigField("Long", "DISCORD_APP_ID", "1447278780795064401L")
+
+        testInstrumentationRunner = "com.metrolist.music.CustomHiltTestRunner"
         vectorDrawables.useSupportLibrary = true
 
         ndk {
@@ -127,8 +123,6 @@ android {
 
         buildConfigField("String", "LASTFM_API_KEY", "\"$lastFmKey\"")
         buildConfigField("String", "LASTFM_SECRET", "\"$lastFmSecret\"")
-        buildConfigField("String", "ARCHITECTURE", "\"universal\"")
-        buildConfigField("Long", "DISCORD_APP_ID", "1447278780795064401L")
     }
 
     flavorDimensions += listOf("variant")
@@ -137,7 +131,6 @@ android {
         create("foss") {
             dimension = "variant"
             isDefault = true
-            resValue("string", "app_name", appNameOverride ?: "Sargam")
             buildConfigField("Boolean", "CAST_AVAILABLE", "false")
             buildConfigField("Boolean", "UPDATER_AVAILABLE", "true")
         }
@@ -157,6 +150,14 @@ android {
         }
     }
 
+    val keystorePathFromEnv = System.getenv("KEYSTORE_PATH") ?: System.getenv("KEYSTORE_FILE") ?: localProperties.getProperty("keystore.path")
+    val sargamJksFile = when {
+        keystorePathFromEnv != null && file(keystorePathFromEnv).exists() -> file(keystorePathFromEnv)
+        file("app/keystore/release.keystore").exists() -> file("app/keystore/release.keystore")
+        file("keystore/release.keystore").exists() -> file("keystore/release.keystore")
+        else -> null
+    }
+
     signingConfigs {
         create("persistentDebug") {
             storeFile = persistentDebugKeystoreFile
@@ -170,23 +171,16 @@ android {
             keyAlias = debugKeyAlias
             keyPassword = debugKeyPassword
         }
-        val sargamCredsFile = file("C:/Users/mishr/sargam-keystore-credentials.txt")
-        val sargamCredsProps = Properties()
-        if (sargamCredsFile.exists()) {
-            sargamCredsFile.useLines { lines ->
-                lines.forEach { line ->
-                    if (line.contains(":")) {
-                        val parts = line.split(":", limit = 2)
-                        sargamCredsProps[parts[0].trim()] = parts[1].trim()
-                    }
-                }
-            }
-        }
-        val sargamPass = System.getenv("STORE_PASSWORD") ?: sargamCredsProps.getProperty("Keystore Password")
-        val sargamAlias = System.getenv("KEY_ALIAS") ?: sargamCredsProps.getProperty("Alias Name") ?: "sargam"
+        val sargamPass = System.getenv("STORE_PASSWORD")
+            ?: System.getenv("KEY_PASSWORD")
+            ?: localProperties.getProperty("keystore.password")
+            ?: localProperties.getProperty("keystore.key_password")
+        val sargamAlias = System.getenv("KEY_ALIAS")
+            ?: localProperties.getProperty("keystore.alias")
+            ?: "sargam"
 
         create("release") {
-            storeFile = if (file("keystore/release.keystore").exists()) file("keystore/release.keystore") else file("C:/Users/mishr/sargam-new-release.jks")
+            storeFile = sargamJksFile ?: file("keystore/release.keystore")
             storePassword = sargamPass
             keyAlias = sargamAlias
             keyPassword = sargamPass
@@ -209,18 +203,12 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig =
-                if (file("keystore/release.keystore").exists()) {
-                    signingConfigs.getByName("release")
-                } else if (workflowDebugKeystoreFile != null) {
-                    signingConfigs.getByName("workflowDebug")
-                } else if (persistentDebugKeystoreFile.exists()) {
-                    signingConfigs.getByName("persistentDebug")
-                } else {
-                    signingConfigs.getByName("debug")
-                }
+            signingConfig = signingConfigs.getByName("release")
         }
         debug {
+            if (applicationIdOverride == null) {
+                applicationIdSuffix = ".debug"
+            }
             isDebuggable = true
             if (appNameOverride == null) {
                 resValue("string", "app_name", "Sargam")
@@ -265,10 +253,6 @@ android {
         warningsAsErrors = false
         abortOnError = false
         checkDependencies = false
-        // Lint never gated anything here (abortOnError = false), so the
-        // lintVital pass that assembleRelease implicitly triggers was pure
-        // build time. Run lint on demand with ./gradlew :app:lintGmsRelease.
-        checkReleaseBuilds = false
     }
 
     androidResources {
@@ -315,7 +299,8 @@ fun getProtocUrl(): String {
         else -> "x86_64"
     }
 
-    return "https://repo1.maven.org/maven2/com/google/protobuf/protoc/$protocVersion/protoc-$protocVersion-$osName-$archName.exe"
+    val extension = if (osName == "windows") ".exe" else ""
+    return "https://repo1.maven.org/maven2/com/google/protobuf/protoc/$protocVersion/protoc-$protocVersion-$osName-$archName$extension"
 }
 
 val protoDir = rootProject.file("metroproto")
@@ -412,6 +397,14 @@ dependencies {
     "gmsImplementation"(libs.mediarouter)
     "gmsImplementation"(libs.cast.framework)
 
+    // Firebase Authentication & Firestore Cloud Sync & Google Sign-In
+    implementation(platform("com.google.firebase:firebase-bom:33.9.0"))
+    implementation("com.google.firebase:firebase-auth-ktx")
+    implementation("com.google.firebase:firebase-firestore-ktx") {
+        exclude(group = "com.google.firebase", module = "protolite-well-known-types")
+    }
+    implementation("com.google.android.gms:play-services-auth:21.3.0")
+
     implementation(libs.room.runtime)
     implementation(libs.kuromoji.ipadic)
     implementation(libs.tinypinyin)
@@ -450,4 +443,11 @@ dependencies {
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.ktor.client.mock)
+
+    androidTestImplementation(libs.androidx.test.core)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.rules)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.hilt.android.testing)
+    kspAndroidTest(libs.hilt.compiler)
 }

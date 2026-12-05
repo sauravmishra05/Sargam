@@ -548,7 +548,7 @@ fun ArtistScreen(
                             }
                         itemsIndexed(
                             items = filteredLibrarySongs,
-                            key = { index, item -> "local_song_${item.id}_$index" },
+                            key = { _, item -> item.id },
                         ) { index, song ->
                             SongListItem(
                                 song = song,

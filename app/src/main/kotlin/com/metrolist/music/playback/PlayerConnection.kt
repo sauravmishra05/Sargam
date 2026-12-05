@@ -348,6 +348,23 @@ class PlayerConnection(
     }
 
     /**
+     * Retries playback for the current song with a fresh stream URL
+     */
+    fun retryCurrentSong() {
+        try {
+            service.retryCurrentSong()
+        } catch (e: Exception) {
+            Timber.tag(TAG).e(e, "Error in retryCurrentSong")
+            try {
+                player.prepare()
+                player.play()
+            } catch (ex: Exception) {
+                Timber.tag(TAG).e(ex, "Error fallback in retryCurrentSong")
+            }
+        }
+    }
+
+    /**
      * Start playback - handles Cast when active
      */
     fun play() {

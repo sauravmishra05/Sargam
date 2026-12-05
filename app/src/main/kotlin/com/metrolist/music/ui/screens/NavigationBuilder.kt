@@ -6,11 +6,20 @@
 package com.metrolist.music.ui.screens
 
 import android.app.Activity
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SnackbarHostState
@@ -21,7 +30,6 @@ import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.composable
-import androidx.navigation.compose.dialog
 import androidx.navigation.navArgument
 import com.metrolist.music.constants.DarkModeKey
 import com.metrolist.music.constants.PureBlackKey
@@ -54,7 +62,6 @@ import com.metrolist.music.ui.screens.settings.PrivacySettings
 import com.metrolist.music.ui.screens.settings.RomanizationSettings
 import com.metrolist.music.ui.screens.settings.SettingsScreen
 import com.metrolist.music.ui.screens.settings.StorageSettings
-import com.metrolist.music.ui.screens.settings.StreamSourcesSettings
 import com.metrolist.music.ui.screens.settings.ThemeScreen
 import com.metrolist.music.ui.screens.settings.UpdaterScreen
 import com.metrolist.music.ui.screens.settings.integrations.DiscordSettings
@@ -66,6 +73,195 @@ import com.metrolist.music.ui.screens.wrapped.WrappedScreen
 import com.metrolist.music.utils.rememberEnumPreference
 import com.metrolist.music.utils.rememberPreference
 
+internal object SargamNavTransitions {
+    // 144Hz-tuned fluid decelerate curve: crisp initial impulse with a long, velvety tail
+    val FluidDecelerateEasing = CubicBezierEasing(0.16f, 1.0f, 0.30f, 1.0f)
+    val FadeInEasing = CubicBezierEasing(0.0f, 0.0f, 0.2f, 1.0f)
+    val FadeOutEasing = CubicBezierEasing(0.4f, 0.0f, 1.0f, 1.0f)
+
+    private const val TAB_DURATION_MS = 240
+    private const val PUSH_DURATION_MS = 290
+    private const val POP_DURATION_MS = 270
+    private const val MODAL_DURATION_MS = 300
+
+    private val modalRoutes =
+        setOf(
+            "car_drive_mode",
+            "wrapped",
+            "personal_ai_dj",
+            "eq_wizard",
+            "login",
+            "phone_login",
+        )
+
+    fun isModalRoute(route: String?): Boolean {
+        if (route == null) return false
+        return route in modalRoutes || route == "recognition" || route.startsWith("recognition?")
+    }
+
+    // Top-level tab switching: light lateral glide with non-overlapping fade handoff
+    private val tabEnterFromRight: EnterTransition =
+        slideInHorizontally(tween(TAB_DURATION_MS, easing = FluidDecelerateEasing)) { it / 12 } +
+            fadeIn(tween(180, delayMillis = 55, easing = FadeInEasing))
+
+    private val tabEnterFromLeft: EnterTransition =
+        slideInHorizontally(tween(TAB_DURATION_MS, easing = FluidDecelerateEasing)) { -it / 12 } +
+            fadeIn(tween(180, delayMillis = 55, easing = FadeInEasing))
+
+    private val tabExitToLeft: ExitTransition =
+        slideOutHorizontally(tween(TAB_DURATION_MS, easing = FluidDecelerateEasing)) { -it / 12 } +
+            fadeOut(tween(90, easing = FadeOutEasing))
+
+    private val tabExitToRight: ExitTransition =
+        slideOutHorizontally(tween(TAB_DURATION_MS, easing = FluidDecelerateEasing)) { it / 12 } +
+            fadeOut(tween(90, easing = FadeOutEasing))
+
+    // Detail push & pop (also drives seekable Predictive Back on Android 13+)
+    private val pushEnter: EnterTransition =
+        slideInHorizontally(tween(PUSH_DURATION_MS, easing = FluidDecelerateEasing)) { it / 5 } +
+            scaleIn(tween(PUSH_DURATION_MS, easing = FluidDecelerateEasing), initialScale = 0.965f) +
+            fadeIn(tween(220, delayMillis = 65, easing = FadeInEasing))
+
+    private val pushExit: ExitTransition =
+        slideOutHorizontally(tween(PUSH_DURATION_MS, easing = FluidDecelerateEasing)) { -it / 10 } +
+            scaleOut(tween(PUSH_DURATION_MS, easing = FluidDecelerateEasing), targetScale = 0.97f) +
+            fadeOut(tween(110, easing = FadeOutEasing))
+
+    private val pushPopEnter: EnterTransition =
+        slideInHorizontally(tween(POP_DURATION_MS, easing = FluidDecelerateEasing)) { -it / 10 } +
+            scaleIn(tween(POP_DURATION_MS, easing = FluidDecelerateEasing), initialScale = 0.97f) +
+            fadeIn(tween(200, delayMillis = 65, easing = FadeInEasing))
+
+    private val pushPopExit: ExitTransition =
+        slideOutHorizontally(tween(POP_DURATION_MS, easing = FluidDecelerateEasing)) { it / 5 } +
+            scaleOut(tween(POP_DURATION_MS, easing = FluidDecelerateEasing), targetScale = 0.96f) +
+            fadeOut(tween(155, easing = FadeOutEasing))
+
+    // Returning from a pushed detail screen back to a top-level tab via BottomBar/Rail
+    private val returnToTabEnter: EnterTransition =
+        slideInHorizontally(tween(250, easing = FluidDecelerateEasing)) { -it / 12 } +
+            scaleIn(tween(250, easing = FluidDecelerateEasing), initialScale = 0.975f) +
+            fadeIn(tween(185, delayMillis = 55, easing = FadeInEasing))
+
+    private val returnToTabExit: ExitTransition =
+        slideOutHorizontally(tween(250, easing = FluidDecelerateEasing)) { it / 10 } +
+            scaleOut(tween(250, easing = FluidDecelerateEasing), targetScale = 0.97f) +
+            fadeOut(tween(100, easing = FadeOutEasing))
+
+    // Immersive / modal-style destinations (vertical rise & gentle backdrop recede)
+    private val modalEnter: EnterTransition =
+        slideInVertically(tween(MODAL_DURATION_MS, easing = FluidDecelerateEasing)) { it / 12 } +
+            scaleIn(tween(MODAL_DURATION_MS, easing = FluidDecelerateEasing), initialScale = 0.96f) +
+            fadeIn(tween(220, delayMillis = 65, easing = FadeInEasing))
+
+    private val modalExitBackground: ExitTransition =
+        scaleOut(tween(MODAL_DURATION_MS, easing = FluidDecelerateEasing), targetScale = 0.975f) +
+            fadeOut(tween(110, easing = FadeOutEasing))
+
+    private val modalPopEnterBackground: EnterTransition =
+        scaleIn(tween(280, easing = FluidDecelerateEasing), initialScale = 0.975f) +
+            fadeIn(tween(200, delayMillis = 60, easing = FadeInEasing))
+
+    private val modalPopExit: ExitTransition =
+        slideOutVertically(tween(280, easing = FluidDecelerateEasing)) { it / 12 } +
+            scaleOut(tween(280, easing = FluidDecelerateEasing), targetScale = 0.96f) +
+            fadeOut(tween(160, easing = FadeOutEasing))
+
+    // Search input <-> Search results <-> Re-search
+    val searchSwapEnter: EnterTransition =
+        fadeIn(tween(170, delayMillis = 40, easing = FadeInEasing))
+
+    val searchSwapExit: ExitTransition =
+        fadeOut(tween(95, easing = FadeOutEasing))
+
+    val searchResultEnter: EnterTransition =
+        scaleIn(tween(235, easing = FluidDecelerateEasing), initialScale = 0.985f) +
+            fadeIn(tween(185, delayMillis = 45, easing = FadeInEasing))
+
+    val searchResultPopExit: ExitTransition =
+        scaleOut(tween(220, easing = FluidDecelerateEasing), targetScale = 0.985f) +
+            fadeOut(tween(140, easing = FadeOutEasing))
+
+    val searchInputExitToResult: ExitTransition =
+        fadeOut(tween(90, easing = FadeOutEasing))
+
+    val searchInputPopEnterFromResult: EnterTransition =
+        fadeIn(tween(175, delayMillis = 45, easing = FadeInEasing))
+
+    val libraryFilterTransition: ContentTransform =
+        ContentTransform(
+            targetContentEnter =
+                fadeIn(tween(150, delayMillis = 40, easing = FadeInEasing)) +
+                    scaleIn(tween(180, easing = FluidDecelerateEasing), initialScale = 0.985f),
+            initialContentExit = fadeOut(tween(80, easing = FadeOutEasing)),
+            sizeTransform = SizeTransform(clip = false),
+        )
+
+    fun resolveEnterTransition(
+        initialRoute: String?,
+        targetRoute: String?,
+        routeIndexMap: Map<String, Int>,
+    ): EnterTransition {
+        if (isModalRoute(targetRoute)) return modalEnter
+        val initialIndex = routeIndexMap[initialRoute] ?: -1
+        val targetIndex = routeIndexMap[targetRoute] ?: -1
+        return when {
+            initialIndex != -1 && targetIndex != -1 -> {
+                if (targetIndex >= initialIndex) tabEnterFromRight else tabEnterFromLeft
+            }
+            targetIndex != -1 -> returnToTabEnter
+            else -> pushEnter
+        }
+    }
+
+    fun resolveExitTransition(
+        initialRoute: String?,
+        targetRoute: String?,
+        routeIndexMap: Map<String, Int>,
+    ): ExitTransition {
+        if (isModalRoute(targetRoute)) return modalExitBackground
+        val initialIndex = routeIndexMap[initialRoute] ?: -1
+        val targetIndex = routeIndexMap[targetRoute] ?: -1
+        return when {
+            initialIndex != -1 && targetIndex != -1 -> {
+                if (targetIndex >= initialIndex) tabExitToLeft else tabExitToRight
+            }
+            targetIndex != -1 -> returnToTabExit
+            else -> pushExit
+        }
+    }
+
+    fun resolvePopEnterTransition(
+        initialRoute: String?,
+        targetRoute: String?,
+        routeIndexMap: Map<String, Int>,
+    ): EnterTransition {
+        if (isModalRoute(initialRoute)) return modalPopEnterBackground
+        val initialIndex = routeIndexMap[initialRoute] ?: -1
+        val targetIndex = routeIndexMap[targetRoute] ?: -1
+        return if (initialIndex != -1 && targetIndex != -1) {
+            if (targetIndex > initialIndex) tabEnterFromRight else tabEnterFromLeft
+        } else {
+            pushPopEnter
+        }
+    }
+
+    fun resolvePopExitTransition(
+        initialRoute: String?,
+        targetRoute: String?,
+        routeIndexMap: Map<String, Int>,
+    ): ExitTransition {
+        if (isModalRoute(initialRoute)) return modalPopExit
+        val initialIndex = routeIndexMap[initialRoute] ?: -1
+        val targetIndex = routeIndexMap[targetRoute] ?: -1
+        return if (initialIndex != -1 && targetIndex != -1) {
+            if (targetIndex > initialIndex) tabExitToLeft else tabExitToRight
+        } else {
+            pushPopExit
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 fun NavGraphBuilder.navigationBuilder(
     navController: NavHostController,
@@ -73,14 +269,39 @@ fun NavGraphBuilder.navigationBuilder(
     latestVersionName: String,
     activity: Activity,
     snackbarHostState: SnackbarHostState,
+    routeIndexMap: Map<String, Int> = emptyMap(),
 ) {
     composable(Screens.Home.route) {
         HomeScreen(snackbarHostState = snackbarHostState)
     }
 
-    composable(Screens.Search.route) { backStackEntry ->
+    composable(
+        route = Screens.Search.route,
+        exitTransition = {
+            if (targetState.destination.route?.startsWith("search/") == true) {
+                SargamNavTransitions.searchInputExitToResult
+            } else {
+                SargamNavTransitions.resolveExitTransition(
+                    initialRoute = initialState.destination.route,
+                    targetRoute = targetState.destination.route,
+                    routeIndexMap = routeIndexMap,
+                )
+            }
+        },
+        popEnterTransition = {
+            if (initialState.destination.route?.startsWith("search/") == true) {
+                SargamNavTransitions.searchInputPopEnterFromResult
+            } else {
+                SargamNavTransitions.resolvePopEnterTransition(
+                    initialRoute = initialState.destination.route,
+                    targetRoute = targetState.destination.route,
+                    routeIndexMap = routeIndexMap,
+                )
+            }
+        },
+    ) { backStackEntry ->
         val pureBlackEnabled by rememberPreference(PureBlackKey, defaultValue = false)
-        val darkTheme by rememberEnumPreference(DarkModeKey, defaultValue = DarkMode.AUTO)
+        val darkTheme by rememberEnumPreference(DarkModeKey, defaultValue = DarkMode.ON)
         val isSystemInDarkTheme = isSystemInDarkTheme()
         val useDarkTheme =
             remember(darkTheme, isSystemInDarkTheme) {
@@ -158,24 +379,52 @@ fun NavGraphBuilder.navigationBuilder(
                 },
             ),
         enterTransition = {
-            fadeIn(tween(250))
+            val initialRoute = initialState.destination.route
+            when {
+                initialRoute == Screens.Search.route -> SargamNavTransitions.searchResultEnter
+                initialRoute?.startsWith("search/") == true -> SargamNavTransitions.searchSwapEnter
+                else -> SargamNavTransitions.resolveEnterTransition(
+                    initialRoute = initialRoute,
+                    targetRoute = targetState.destination.route,
+                    routeIndexMap = routeIndexMap,
+                )
+            }
         },
         exitTransition = {
-            if (targetState.destination.route?.startsWith("search/") == true) {
-                fadeOut(tween(200))
+            val targetRoute = targetState.destination.route
+            if (targetRoute?.startsWith("search/") == true) {
+                SargamNavTransitions.searchSwapExit
             } else {
-                fadeOut(tween(200)) + slideOutHorizontally { -it / 2 }
+                SargamNavTransitions.resolveExitTransition(
+                    initialRoute = initialState.destination.route,
+                    targetRoute = targetRoute,
+                    routeIndexMap = routeIndexMap,
+                )
             }
         },
         popEnterTransition = {
-            if (initialState.destination.route?.startsWith("search/") == true) {
-                fadeIn(tween(250))
+            val initialRoute = initialState.destination.route
+            if (initialRoute?.startsWith("search/") == true) {
+                SargamNavTransitions.searchSwapEnter
             } else {
-                fadeIn(tween(250)) + slideInHorizontally { -it / 2 }
+                SargamNavTransitions.resolvePopEnterTransition(
+                    initialRoute = initialRoute,
+                    targetRoute = targetState.destination.route,
+                    routeIndexMap = routeIndexMap,
+                )
             }
         },
         popExitTransition = {
-            fadeOut(tween(200))
+            val targetRoute = targetState.destination.route
+            if (targetRoute == Screens.Search.route) {
+                SargamNavTransitions.searchResultPopExit
+            } else {
+                SargamNavTransitions.resolvePopExitTransition(
+                    initialRoute = initialState.destination.route,
+                    targetRoute = targetRoute,
+                    routeIndexMap = routeIndexMap,
+                )
+            }
         },
     ) { backStackEntry ->
         OnlineSearchResult(
@@ -373,10 +622,6 @@ fun NavGraphBuilder.navigationBuilder(
         PlayerSettings(navController)
     }
 
-    composable("settings/stream_sources") {
-        StreamSourcesSettings(navController)
-    }
-
     composable("settings/storage") {
         StorageSettings(navController)
     }
@@ -449,5 +694,20 @@ fun NavGraphBuilder.navigationBuilder(
     }
     composable("settings/android_auto") {
         AndroidAutoSettings(navController)
+    }
+    composable("personal_ai_dj") {
+        PersonalAiDjScreen(navController)
+    }
+
+    composable("phone_login") {
+        val phoneAuthRepository = remember { com.metrolist.music.auth.PhoneAuthRepository() }
+        com.metrolist.music.ui.screens.auth.PhoneLoginScreen(
+            navController = navController,
+            phoneAuthRepository = phoneAuthRepository
+        )
+    }
+
+    composable("car_drive_mode") {
+        CarDriveModeScreen(navController)
     }
 }

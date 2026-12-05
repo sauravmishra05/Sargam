@@ -35,16 +35,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -58,14 +54,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -82,7 +76,6 @@ import com.metrolist.music.constants.ListenTogetherAutoApproveSuggestionsKey
 import com.metrolist.music.constants.ListenTogetherServerUrlKey
 import com.metrolist.music.constants.ListenTogetherSyncVolumeKey
 import com.metrolist.music.constants.ListenTogetherUsernameKey
-import com.metrolist.music.listentogether.ConnectionState
 import com.metrolist.music.listentogether.ListenTogetherEvent
 import com.metrolist.music.listentogether.ListenTogetherServer
 import com.metrolist.music.listentogether.ListenTogetherServers
@@ -106,12 +99,9 @@ fun ListenTogetherSettings(
 ) {
     val context = LocalContext.current
     val cannotEditUsernameInRoomStr = stringResource(R.string.listen_together_cannot_edit_username_in_room)
-    val coroutineScope = rememberCoroutineScope()
 
-    val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
     val roomState by viewModel.roomState.collectAsStateWithLifecycle()
     val role by viewModel.role.collectAsStateWithLifecycle()
-    val pendingJoinRequests by viewModel.pendingJoinRequests.collectAsStateWithLifecycle()
     val logs by viewModel.logs.collectAsStateWithLifecycle()
     val blockedUsernames by viewModel.blockedUsernames.collectAsStateWithLifecycle()
 
@@ -124,11 +114,8 @@ fun ListenTogetherSettings(
 
     var showServerUrlDialog by rememberSaveable { mutableStateOf(false) }
     var showUsernameDialog by rememberSaveable { mutableStateOf(false) }
-    var showCreateRoomDialog by rememberSaveable { mutableStateOf(false) }
-    var showJoinRoomDialog by rememberSaveable { mutableStateOf(false) }
     var showLogsDialog by rememberSaveable { mutableStateOf(false) }
     var showBlockedUsersDialog by rememberSaveable { mutableStateOf(false) }
-    var roomCodeInput by rememberSaveable { mutableStateOf("") }
 
     // Handle events
     LaunchedEffect(Unit) {
@@ -224,114 +211,6 @@ fun ListenTogetherSettings(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-        }
-    }
-
-    if (showCreateRoomDialog) {
-        var createUsername by rememberSaveable(showCreateRoomDialog) { mutableStateOf(username) }
-
-        DefaultDialog(
-            onDismiss = { showCreateRoomDialog = false },
-            icon = { Icon(painterResource(R.drawable.add), contentDescription = null) },
-            title = { Text(stringResource(R.string.listen_together_create_room)) },
-            buttons = {
-                TextButton(onClick = { showCreateRoomDialog = false }) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Button(
-                    onClick = {
-                        val finalUsername = createUsername.trim()
-                        if (finalUsername.isNotBlank()) {
-                            username = finalUsername
-                            viewModel.createRoom(finalUsername)
-                            showCreateRoomDialog = false
-                        } else {
-                            Toast.makeText(context, R.string.error_username_empty, Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    enabled = createUsername.trim().isNotBlank(),
-                ) {
-                    Text(stringResource(R.string.create))
-                }
-            },
-        ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.listen_together_create_room_desc),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedTextField(
-                    value = createUsername,
-                    onValueChange = { createUsername = it },
-                    label = { Text(stringResource(R.string.listen_together_username)) },
-                    leadingIcon = {
-                        Icon(painterResource(R.drawable.person), contentDescription = null)
-                    },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
-    }
-
-    if (showJoinRoomDialog) {
-        var joinUsername by rememberSaveable(showJoinRoomDialog) { mutableStateOf(username) }
-
-        DefaultDialog(
-            onDismiss = { showJoinRoomDialog = false },
-            icon = { Icon(painterResource(R.drawable.group_add), contentDescription = null) },
-            title = { Text(stringResource(R.string.listen_together_join_room)) },
-            buttons = {
-                TextButton(onClick = { showJoinRoomDialog = false }) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Button(
-                    onClick = {
-                        val finalUsername = joinUsername.trim()
-                        if (finalUsername.isNotBlank() && roomCodeInput.length == 8) {
-                            username = finalUsername
-                            viewModel.joinRoom(roomCodeInput, finalUsername)
-                            showJoinRoomDialog = false
-                            roomCodeInput = ""
-                        } else {
-                            Toast.makeText(context, R.string.error_username_empty, Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    enabled = joinUsername.trim().isNotBlank() && roomCodeInput.length == 8,
-                ) {
-                    Text(stringResource(R.string.join))
-                }
-            },
-        ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                OutlinedTextField(
-                    value = joinUsername,
-                    onValueChange = { joinUsername = it },
-                    label = { Text(stringResource(R.string.listen_together_username)) },
-                    leadingIcon = {
-                        Icon(painterResource(R.drawable.person), contentDescription = null)
-                    },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = roomCodeInput,
-                    onValueChange = { roomCodeInput = it.uppercase().filter { c -> c.isLetterOrDigit() }.take(8) },
-                    label = { Text(stringResource(R.string.listen_together_room_code)) },
-                    leadingIcon = {
-                        Icon(painterResource(R.drawable.key), contentDescription = null)
-                    },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
         }
     }
 

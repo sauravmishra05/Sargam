@@ -81,7 +81,7 @@ fun UpdaterScreen(
                         if (releaseInfo != null) {
                             latestVersion = releaseInfo.versionName
                             updateAvailable = hasUpdate
-                            changelogContent = releaseInfo.cleanedDescription
+                            changelogContent = releaseInfo.description
                         }
                     }.onFailure {
                         checkError = String.format(failedToCheckUpdatesTemplate, it.message ?: "Unknown error")

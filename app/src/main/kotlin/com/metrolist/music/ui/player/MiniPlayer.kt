@@ -10,8 +10,11 @@ package com.metrolist.music.ui.player
 import android.content.res.Configuration
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -49,7 +52,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableLongState
 import androidx.compose.runtime.Stable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -109,7 +111,11 @@ import com.metrolist.music.utils.rememberPreference
 import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
 import kotlin.math.roundToInt
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import com.metrolist.music.ui.theme.SargamEmeraldAccent
 import com.metrolist.music.ui.theme.liquidGlassPill
+import com.metrolist.music.ui.theme.pressScaleEffect
 import com.metrolist.music.ui.component.Icon as MIcon
 import androidx.compose.ui.draw.blur
 import com.metrolist.music.constants.MiniPlayerBackgroundStyle
@@ -201,8 +207,8 @@ private fun NewMiniPlayer(
         }
 
     // Player states - only collect what's needed at this level
-    val playbackState by playerConnection.playbackState.collectAsState()
-    val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
+    val playbackState by playerConnection.playbackState.collectAsStateWithLifecycle()
+    val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
     val canSkipNext by playerConnection.canSkipNext.collectAsStateWithLifecycle()
     val canSkipPrevious by playerConnection.canSkipPrevious.collectAsStateWithLifecycle()
 
@@ -379,13 +385,22 @@ private fun NewMiniPlayer(
                 },
     ) {
         val interactionSource = remember { MutableInteractionSource() }
+        val pillAccentGlow = if (useDarkTheme) SargamEmeraldAccent else primaryColor
         Box(
             modifier =
                 Modifier
                     .then(if (isTabletLandscape) Modifier.width(500.dp).align(Alignment.Center) else Modifier.fillMaxWidth())
                     .height(64.dp)
                     .offset { IntOffset(offsetXAnimatable.value.roundToInt(), 0) }
-                    .liquidGlassPill(backgroundColor = backgroundColor, isDark = useDarkTheme)
+                    .pressScaleEffect(
+                        targetScale = 0.985f,
+                        interactionSource = interactionSource,
+                    )
+                    .liquidGlassPill(
+                        backgroundColor = backgroundColor,
+                        accentGlow = pillAccentGlow,
+                        isDark = useDarkTheme,
+                    )
                     .clickable(
                         interactionSource = interactionSource,
                         indication = LocalIndication.current,
@@ -510,8 +525,84 @@ private fun NewMiniPlayer(
                 )
                 }
             }
+
+            // Isolated leaf overlay so playing state & track-change rim sheen never recompose NewMiniPlayer
+            MiniPlayerGlassRimOverlay(
+                playerConnection = playerConnection,
+                mediaMetadataId = mediaMetadata?.id,
+                accentColor = pillAccentGlow,
+                isPureBlack = miniPlayerBackground == MiniPlayerBackgroundStyle.PURE_BLACK,
+            )
         }
     }
+}
+
+@Composable
+private fun MiniPlayerGlassRimOverlay(
+    playerConnection: PlayerConnection,
+    mediaMetadataId: String?,
+    accentColor: Color,
+    isPureBlack: Boolean,
+) {
+    val isPlaying by playerConnection.isPlaying.collectAsStateWithLifecycle()
+    val playingGlowState = animateFloatAsState(
+        targetValue = if (isPlaying) 1f else 0f,
+        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        label = "miniPlayerPlayingRim",
+    )
+    val trackSweep = remember { Animatable(1f) }
+    LaunchedEffect(mediaMetadataId) {
+        if (mediaMetadataId != null) {
+            trackSweep.snapTo(0f)
+            trackSweep.animateTo(1f, tween(durationMillis = 700, easing = FastOutSlowInEasing))
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawBehind {
+                val strokePx = 1.dp.toPx()
+                val cornerPx = size.height * 0.5f
+                val playingGlow = playingGlowState.value
+                val sweepProgress = trackSweep.value
+                val sweepEnvelope = if (sweepProgress < 1f) kotlin.math.sin(sweepProgress * Math.PI).toFloat() else 0f
+
+                val maxAlpha = if (isPureBlack) 0.16f else 0.30f
+                if (playingGlow > 0.01f) {
+                    drawRoundRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                accentColor.copy(alpha = maxAlpha * 0.45f * playingGlow),
+                                Color.White.copy(alpha = maxAlpha * 0.65f * playingGlow),
+                                accentColor.copy(alpha = maxAlpha * playingGlow),
+                            ),
+                        ),
+                        cornerRadius = CornerRadius(cornerPx, cornerPx),
+                        style = Stroke(width = strokePx),
+                    )
+                }
+
+                if (sweepEnvelope > 0.01f) {
+                    val centerX = -size.width * 0.25f + size.width * 1.5f * sweepProgress
+                    val span = size.width * 0.35f
+                    drawRoundRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.White.copy(alpha = 0.42f * sweepEnvelope),
+                                accentColor.copy(alpha = 0.36f * sweepEnvelope),
+                                Color.Transparent,
+                            ),
+                            start = Offset(centerX - span, 0f),
+                            end = Offset(centerX + span, size.height),
+                        ),
+                        cornerRadius = CornerRadius(cornerPx, cornerPx),
+                        style = Stroke(width = 1.35.dp.toPx()),
+                    )
+                }
+            },
+    )
 }
 
 /**
@@ -530,8 +621,8 @@ private fun NewMiniPlayerPlayButton(
     outlineColor: Color,
     listenTogetherManager: ListenTogetherManager?,
 ) {
-    val isPlaying by playerConnection.isPlaying.collectAsState()
-    val castIsPlaying by castHandler?.castIsPlaying?.collectAsState() ?: remember { mutableStateOf(false) }
+    val isPlaying by playerConnection.isPlaying.collectAsStateWithLifecycle()
+    val castIsPlaying by castHandler?.castIsPlaying?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(false) }
     val effectiveIsPlaying = if (isCasting) castIsPlaying else isPlaying
     val isListenTogetherGuest = listenTogetherManager?.let { it.isInRoom && !it.isHost } ?: false
     val isMuted by playerConnection.isMuted.collectAsStateWithLifecycle()
@@ -577,14 +668,22 @@ private fun NewMiniPlayerPlayButton(
                 },
     ) {
         // Thumbnail with play/pause overlay
+        val playButtonInteractionSource = remember { MutableInteractionSource() }
         Box(
             contentAlignment = Alignment.Center,
             modifier =
                 Modifier
                     .size(40.dp)
+                    .pressScaleEffect(
+                        targetScale = 0.90f,
+                        interactionSource = playButtonInteractionSource,
+                    )
                     .clip(CircleShape)
                     .border(1.dp, outlineColor.copy(alpha = 0.3f), CircleShape)
-                    .clickable {
+                    .clickable(
+                        interactionSource = playButtonInteractionSource,
+                        indication = LocalIndication.current,
+                    ) {
                         if (isListenTogetherGuest) {
                             playerConnection.toggleMute()
                             return@clickable
@@ -652,7 +751,7 @@ private fun NewMiniPlayerSongInfo(
     errorColor: Color,
     modifier: Modifier = Modifier,
 ) {
-    val error by LocalPlayerConnection.current?.error?.collectAsState() ?: remember { mutableStateOf(null) }
+    val error by LocalPlayerConnection.current?.error?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(null) }
 
     Column(
         modifier = modifier,
@@ -711,8 +810,8 @@ private fun LegacyMiniPlayer(
     val playerConnection = LocalPlayerConnection.current ?: return
     val pureBlack by rememberPreference(PureBlackMiniPlayerKey, defaultValue = false)
 
-    val playbackState by playerConnection.playbackState.collectAsState()
-    val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
+    val playbackState by playerConnection.playbackState.collectAsStateWithLifecycle()
+    val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
     val canSkipNext by playerConnection.canSkipNext.collectAsStateWithLifecycle()
     val canSkipPrevious by playerConnection.canSkipPrevious.collectAsStateWithLifecycle()
 
@@ -922,8 +1021,8 @@ private fun LegacyPlayPauseButton(
     playerConnection: PlayerConnection,
     listenTogetherManager: ListenTogetherManager?,
 ) {
-    val isPlaying by playerConnection.isPlaying.collectAsState()
-    val castIsPlaying by castHandler?.castIsPlaying?.collectAsState() ?: remember { mutableStateOf(false) }
+    val isPlaying by playerConnection.isPlaying.collectAsStateWithLifecycle()
+    val castIsPlaying by castHandler?.castIsPlaying?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(false) }
     val effectiveIsPlaying = if (isCasting) castIsPlaying else isPlaying
     val isListenTogetherGuest = listenTogetherManager?.let { it.isInRoom && !it.isHost } ?: false
     val isMuted by playerConnection.isMuted.collectAsStateWithLifecycle()
@@ -966,7 +1065,7 @@ private fun LegacyMiniMediaInfo(
     pureBlack: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val error by LocalPlayerConnection.current?.error?.collectAsState() ?: remember { mutableStateOf(null) }
+    val error by LocalPlayerConnection.current?.error?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(null) }
     val cropAlbumArt by rememberPreference(CropAlbumArtKey, false)
 
     Row(

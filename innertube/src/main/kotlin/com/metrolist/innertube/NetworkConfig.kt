@@ -64,9 +64,10 @@ object NetworkConfig {
                 retryOnConnectionFailure(true)
                 
                 // Cache configuration
-                if (enableCache) {
-                    val cacheDirectory = cacheDir ?: File(System.getProperty("java.io.tmpdir"), "metrolist_http_cache")
-                    cache(okhttp3.Cache(cacheDirectory, CACHE_SIZE_MB))
+                if (enableCache && cacheDir != null) {
+                    runCatching {
+                        cache(okhttp3.Cache(cacheDir, CACHE_SIZE_MB))
+                    }
                 }
             }
         }

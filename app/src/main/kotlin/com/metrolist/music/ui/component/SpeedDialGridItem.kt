@@ -14,6 +14,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,6 +31,17 @@ import com.metrolist.music.R
 import com.metrolist.music.constants.ThumbnailCornerRadius
 import com.metrolist.music.ui.utils.resize
 
+private val SpeedDialTileShape = RoundedCornerShape(ThumbnailCornerRadius)
+
+private val SpeedDialScrimBrush = Brush.verticalGradient(
+    colors = listOf(
+        Color.Black.copy(alpha = 0.4f), // Top scrim for icon visibility on bright covers
+        Color.Transparent,
+        Color.Black.copy(alpha = 0.6f),
+        Color.Black.copy(alpha = 0.9f),
+    ),
+)
+
 @Composable
 fun SpeedDialGridItem(
     item: YTItem,
@@ -38,18 +50,19 @@ fun SpeedDialGridItem(
     isActive: Boolean = false,
     isPlaying: Boolean = false,
 ) {
+    val thumbnailUrl = remember(item.thumbnail) { item.thumbnail?.resize(200, 200) }
     Box(
         modifier = modifier
             .fillMaxWidth()
             .aspectRatio(1f) // Square aspect ratio
-            .clip(RoundedCornerShape(ThumbnailCornerRadius))
+            .clip(SpeedDialTileShape)
     ) {
         // Thumbnail
         ItemThumbnail(
-            thumbnailUrl = item.thumbnail?.resize(200, 200),
+            thumbnailUrl = thumbnailUrl,
             isActive = isActive,
             isPlaying = isPlaying,
-            shape = if (item is ArtistItem) CircleShape else RoundedCornerShape(ThumbnailCornerRadius),
+            shape = if (item is ArtistItem) CircleShape else SpeedDialTileShape,
             modifier = Modifier.fillMaxSize()
         )
 
@@ -57,16 +70,7 @@ fun SpeedDialGridItem(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Black.copy(alpha = 0.4f), // Top scrim for icon visibility on bright covers
-                            Color.Transparent,
-                            Color.Black.copy(alpha = 0.6f),
-                            Color.Black.copy(alpha = 0.9f)
-                        )
-                    )
-                )
+                .background(SpeedDialScrimBrush)
         )
 
         // Title and Chevron

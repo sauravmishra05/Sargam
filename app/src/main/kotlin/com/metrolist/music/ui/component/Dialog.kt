@@ -56,7 +56,10 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.window.DialogProperties
+import com.metrolist.music.ui.theme.liquidGlassCard
 import com.metrolist.music.LocalNavController
 import com.metrolist.music.R
 import com.metrolist.music.ui.screens.settings.AccountSettings
@@ -72,15 +75,29 @@ fun DefaultDialog(
     horizontalAlignment: Alignment.Horizontal = Alignment.CenterHorizontally,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val isPureBlack = isDark && MaterialTheme.colorScheme.background == Color.Black
+    val dialogGlassBg = when {
+        isPureBlack -> Color(0xEE090C10)
+        isDark -> Color(0xE0161E28)
+        else -> Color(0xF2FFFFFF)
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
-            modifier = Modifier.padding(24.dp),
-            shape = AlertDialogDefaults.shape,
-            color = AlertDialogDefaults.containerColor,
-            tonalElevation = AlertDialogDefaults.TonalElevation,
+            modifier = Modifier
+                .padding(24.dp)
+                .liquidGlassCard(
+                    shape = RoundedCornerShape(28.dp),
+                    backgroundColor = dialogGlassBg,
+                    elevation = 12.dp,
+                ),
+            shape = RoundedCornerShape(28.dp),
+            color = Color.Transparent,
+            tonalElevation = 0.dp,
         ) {
             Column(
                 horizontalAlignment = horizontalAlignment,

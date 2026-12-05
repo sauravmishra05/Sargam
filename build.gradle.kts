@@ -13,6 +13,7 @@ buildscript {
     }
     dependencies {
         classpath(libs.gradle)
+        classpath("com.google.gms:google-services:4.4.2")
         classpath(kotlin("gradle-plugin", libs.versions.kotlin.get()))
     }
 }

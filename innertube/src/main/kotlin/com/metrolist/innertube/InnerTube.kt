@@ -70,17 +70,21 @@ class InnerTube {
     private fun createClient() = HttpClient(OkHttp) {
         expectSuccess = true
 
-        install(ContentNegotiation) {
-            json(Json {
-                ignoreUnknownKeys = true
-                explicitNulls = false
-                encodeDefaults = true
-            })
+        runCatching {
+            install(ContentNegotiation) {
+                json(Json {
+                    ignoreUnknownKeys = true
+                    explicitNulls = false
+                    encodeDefaults = true
+                })
+            }
         }
 
-        install(ContentEncoding) {
-            gzip(0.9F)
-            deflate(0.8F)
+        runCatching {
+            install(ContentEncoding) {
+                gzip(0.9F)
+                deflate(0.8F)
+            }
         }
 
         // Enhanced network configuration for better performance
@@ -105,14 +109,6 @@ class InnerTube {
                 
                 // Retry on connection failure
                 retryOnConnectionFailure(true)
-                
-                // Cache configuration for better performance
-                cache(
-                    okhttp3.Cache(
-                        directory = java.io.File(System.getProperty("java.io.tmpdir"), "http_cache"),
-                        maxSize = 50L * 1024L * 1024L // 50 MB
-                    )
-                )
                 
                 // Apply proxy configuration
                 this@InnerTube.proxy?.let { proxyConfig ->

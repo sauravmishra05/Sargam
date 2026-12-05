@@ -535,6 +535,53 @@ val AndroidAutoTargetPlaylistKey = stringPreferencesKey("androidAutoTargetPlayli
 val AndroidAutoSearchLocalLimitKey = intPreferencesKey("androidAutoSearchLocalLimit")
 val InnerTubeCookieKey = stringPreferencesKey("innerTubeCookie")
 val AccountNameKey = stringPreferencesKey("accountName")
+val UserPromptedForNameKey = booleanPreferencesKey("userPromptedForName")
+val SleepTimerMinutesKey = intPreferencesKey("sleepTimerMinutes")
+val SleepTimerFinishSongKey = booleanPreferencesKey("sleepTimerFinishSong")
+val AutoHeadphonePresetKey = stringPreferencesKey("autoHeadphonePreset")
+val SmartPrefetchEnabledKey = booleanPreferencesKey("smartPrefetchEnabled")
+val VolumeBoosterGainKey = intPreferencesKey("volumeBoosterGain")
+val SmartVolumeBoosterEnabledKey = booleanPreferencesKey("smartVolumeBoosterEnabled")
+val SmartVolumeBoosterLevelKey = stringPreferencesKey("smartVolumeBoosterLevel")
+
+enum class VolumeBoosterLevel(
+    val maxBoostDb: Float,
+    val targetRmsDbfs: Float,
+) {
+    GENTLE(maxBoostDb = 4.0f, targetRmsDbfs = -16.0f),
+    BALANCED(maxBoostDb = 8.0f, targetRmsDbfs = -14.0f),
+    STRONG(maxBoostDb = 12.0f, targetRmsDbfs = -12.0f),
+}
+
+val EnableAudioVisualizerKey = booleanPreferencesKey("enableAudioVisualizer")
+val EnableLyricsTranslationKey = booleanPreferencesKey("enableLyricsTranslation")
+val AutoEqHeadphoneModelKey = stringPreferencesKey("autoEqHeadphoneModel")
+val AutoEqEnabledKey = booleanPreferencesKey("autoEqEnabled")
+val AutoEqSelectionModeKey = stringPreferencesKey("autoEqSelectionMode")
+val AutoEqManualProfileIdKey = stringPreferencesKey("autoEqManualProfileId")
+val AutoEqDeviceBindingsKey = stringPreferencesKey("autoEqDeviceBindings")
+
+enum class AutoEqSelectionMode {
+    AUTOMATIC,
+    MANUAL,
+}
+val CrossfeedModeKey = stringPreferencesKey("crossfeedMode")
+
+enum class CrossfeedMode {
+    OFF,
+    LOW,
+    MEDIUM,
+    HIGH,
+}
+val ReplayGainModeKey = stringPreferencesKey("replayGainMode")
+
+enum class ReplayGainMode {
+    OFF,
+    TRACK,
+    ALBUM,
+}
+val DirectLosslessBypassDspKey = booleanPreferencesKey("directLosslessBypassDsp")
+val EnableCarDriveModeKey = booleanPreferencesKey("enableCarDriveMode")
 val AccountEmailKey = stringPreferencesKey("accountEmail")
 val AccountChannelHandleKey = stringPreferencesKey("accountChannelHandle")
 val UseLoginForBrowse = booleanPreferencesKey("useLoginForBrowse")

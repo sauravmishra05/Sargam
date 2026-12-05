@@ -18,6 +18,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -49,11 +50,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.metrolist.music.R
 import com.metrolist.music.ui.screens.OptionStats
+import com.metrolist.music.ui.theme.SargamEmeraldAccent
+import com.metrolist.music.ui.theme.pressScaleEffect
 
 @Composable
 fun <E> ChipsRow(
@@ -72,16 +76,35 @@ fun <E> ChipsRow(
     ) {
         Spacer(Modifier.width(12.dp))
 
+        val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+        val chipAccent = if (isDark) SargamEmeraldAccent else MaterialTheme.colorScheme.primary
+
         chips.forEach { (value, label) ->
+            val isSelected = currentValue == value
+            val chipInteractionSource = remember { MutableInteractionSource() }
             FilterChip(
                 label = { Text(label) },
-                selected = currentValue == value,
+                selected = isSelected,
+                interactionSource = chipInteractionSource,
+                modifier = Modifier.pressScaleEffect(
+                    targetScale = 0.96f,
+                    interactionSource = chipInteractionSource,
+                ),
                 colors = FilterChipDefaults.filterChipColors(
-                    containerColor = containerColor,
+                    containerColor = if (isDark) Color(0x22202C3A) else Color(0xC8FFFFFF),
+                    selectedContainerColor = chipAccent.copy(alpha = if (isDark) 0.28f else 0.16f),
+                    selectedLabelColor = if (isDark) Color.White else MaterialTheme.colorScheme.onPrimaryContainer,
+                    labelColor = if (isDark) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurface,
                 ),
                 onClick = { onValueUpdate(value) },
-                shape = RoundedCornerShape(16.dp),
-                border = null
+                shape = RoundedCornerShape(50),
+                border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = isSelected,
+                    borderColor = if (isDark) Color(0x20FFFFFF) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                    selectedBorderColor = chipAccent.copy(alpha = 0.5f),
+                    borderWidth = 1.dp
+                )
             )
 
             Spacer(Modifier.width(8.dp))

@@ -35,6 +35,7 @@ import coil3.ImageLoader
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.toBitmap
+import com.metrolist.music.BuildConfig
 import com.metrolist.music.R
 import com.metrolist.music.ui.component.LyricsBackgroundStyle
 import kotlinx.coroutines.Dispatchers
@@ -625,7 +626,7 @@ object ComposeToImage {
             }
             FileProvider.getUriForFile(
                 context,
-                "${context.packageName}.FileProvider",
+                "${BuildConfig.APPLICATION_ID}.provider",
                 imageFile,
             )
         }

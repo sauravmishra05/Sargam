@@ -101,9 +101,9 @@ fun SquigglySlider(
         }
     }
 
-    // Animate wave movement only when playing and wave is visible
-    LaunchedEffect(isPlaying, heightFraction > 0f) {
-        if (!isPlaying || heightFraction <= 0f) return@LaunchedEffect
+    // Animate wave movement only when playing
+    LaunchedEffect(isPlaying) {
+        if (!isPlaying) return@LaunchedEffect
 
         var lastFrameTime = withFrameMillis { it }
         while (isActive) {

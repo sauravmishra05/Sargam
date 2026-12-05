@@ -20,6 +20,8 @@ object SearchRoutes {
 
     // Navigation already decodes path segments once, so only strip the prefix.
     // Decoding again would turn literal input like "%2F" into "/".
-    fun decodeQuery(rawQuery: String): String =
-        rawQuery.removePrefix(QUERY_ROUTE_PREFIX)
+    fun decodeQuery(rawQuery: String): String {
+        val decoded = try { Uri.decode(rawQuery) } catch (_: Exception) { rawQuery }
+        return decoded.removePrefix(QUERY_ROUTE_PREFIX).removePrefix(QUERY_ROUTE_PREFIX)
+    }
 }

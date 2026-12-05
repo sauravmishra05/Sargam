@@ -40,8 +40,6 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -89,6 +87,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -132,6 +131,7 @@ import androidx.lifecycle.coroutineScope
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.offline.Download
 import androidx.navigation.NavController
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -153,6 +153,7 @@ import com.metrolist.music.ui.component.UpdateDialog
 import com.metrolist.music.utils.NetworkConnectivityObserver
 import com.metrolist.music.constants.AppLanguageKey
 import com.metrolist.music.constants.CheckForUpdatesKey
+import com.metrolist.music.constants.CropAlbumArtKey
 import com.metrolist.music.constants.DarkModeKey
 import com.metrolist.music.constants.DefaultOpenTabKey
 import com.metrolist.music.constants.DisableScreenshotKey
@@ -160,6 +161,8 @@ import com.metrolist.music.constants.DynamicThemeKey
 import com.metrolist.music.constants.EnableHighRefreshRateKey
 import com.metrolist.music.constants.EnableLandscapeScalingKey
 import com.metrolist.music.constants.ExperimentalLyricsKey
+import com.metrolist.music.constants.GridItemSize
+import com.metrolist.music.constants.GridItemsSizeKey
 import com.metrolist.music.constants.LastSeenVersionKey
 import com.metrolist.music.constants.ListenTogetherInTopBarKey
 import com.metrolist.music.constants.ListenTogetherUsernameKey
@@ -179,6 +182,7 @@ import com.metrolist.music.constants.SimpMusicMigrationDoneKey
 import com.metrolist.music.constants.SlimNavBarHeight
 import com.metrolist.music.constants.SlimNavBarKey
 import com.metrolist.music.constants.StopMusicOnTaskClearKey
+import com.metrolist.music.constants.SwipeToSongKey
 import com.metrolist.music.constants.UpdateNotificationsEnabledKey
 import com.metrolist.music.constants.UseNewMiniPlayerDesignKey
 import com.metrolist.music.db.MusicDatabase
@@ -203,6 +207,7 @@ import com.metrolist.music.ui.component.rememberBottomSheetState
 import com.metrolist.music.ui.component.shimmer.ShimmerTheme
 import com.metrolist.music.ui.menu.YouTubeSongMenu
 import com.metrolist.music.ui.player.BottomSheetPlayer
+import com.metrolist.music.ui.screens.SargamNavTransitions
 import com.metrolist.music.ui.screens.Screens
 import com.metrolist.music.ui.screens.navigationBuilder
 import com.metrolist.music.ui.screens.settings.ChangelogScreen
@@ -466,21 +471,52 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun enableHighRefreshRate() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                val displayObj = display
-                val modes = displayObj?.supportedModes
-                val maxMode = modes?.maxByOrNull { it.refreshRate }
-                if (maxMode != null) {
-                    val lp = window.attributes
-                    lp.preferredDisplayModeId = maxMode.modeId
-                    window.attributes = lp
-                    Timber.tag("MainActivity").d("Set preferred display mode to ${maxMode.refreshRate}Hz (mode ${maxMode.modeId})")
+    private fun applyRefreshRatePolicy(enableHighRefreshRate: Boolean) {
+        try {
+            val lp = window.attributes
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val displayObj = display ?: @Suppress("DEPRECATION") window.windowManager.defaultDisplay
+                val currentMode = displayObj?.mode
+                val allModes = displayObj?.supportedModes
+                if (allModes.isNullOrEmpty()) return
+
+                val candidateModes = if (currentMode != null) {
+                    val sameResModes = allModes.filter {
+                        it.physicalWidth == currentMode.physicalWidth &&
+                            it.physicalHeight == currentMode.physicalHeight
+                    }
+                    if (sameResModes.isNotEmpty()) sameResModes else allModes.toList()
+                } else {
+                    allModes.toList()
                 }
-            } catch (e: Exception) {
-                Timber.tag("MainActivity").w(e, "Failed to enable high refresh rate mode")
+
+                val targetMode = if (enableHighRefreshRate) {
+                    candidateModes.maxByOrNull { it.refreshRate }
+                } else {
+                    candidateModes.firstOrNull { kotlin.math.abs(it.refreshRate - 60f) < 1f }
+                        ?: candidateModes.minByOrNull { kotlin.math.abs(it.refreshRate - 60f) }
+                }
+
+                val targetModeId = targetMode?.modeId ?: 0
+                val targetRefreshRate = targetMode?.refreshRate ?: if (enableHighRefreshRate) 0f else 60f
+
+                if (lp.preferredDisplayModeId != targetModeId || lp.preferredRefreshRate != targetRefreshRate) {
+                    lp.preferredDisplayModeId = targetModeId
+                    lp.preferredRefreshRate = targetRefreshRate
+                    window.attributes = lp
+                    Timber.tag("MainActivity").d(
+                        "Applied refresh rate policy (high=$enableHighRefreshRate): ${targetRefreshRate}Hz (mode $targetModeId)"
+                    )
+                }
+            } else {
+                val targetRefreshRate = if (enableHighRefreshRate) 0f else 60f
+                if (lp.preferredRefreshRate != targetRefreshRate) {
+                    lp.preferredRefreshRate = targetRefreshRate
+                    window.attributes = lp
+                }
             }
+        } catch (e: Exception) {
+            Timber.tag("MainActivity").w(e, "Failed to apply refresh rate policy")
         }
     }
 
@@ -488,7 +524,6 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableHighRefreshRate()
         window.decorView.layoutDirection = View.LAYOUT_DIRECTION_LTR
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
@@ -662,41 +697,7 @@ class MainActivity : ComponentActivity() {
         val enableHighRefreshRate by rememberPreference(EnableHighRefreshRateKey, defaultValue = true)
 
         LaunchedEffect(enableHighRefreshRate) {
-            val window = this@MainActivity.window
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val layoutParams = window.attributes
-                val modes = window.windowManager.defaultDisplay.supportedModes
-                if (enableHighRefreshRate) {
-                    val maxMode = modes.maxByOrNull { it.refreshRate }
-                    if (maxMode != null) {
-                        layoutParams.preferredDisplayModeId = maxMode.modeId
-                        layoutParams.preferredRefreshRate = maxMode.refreshRate
-                    } else {
-                        layoutParams.preferredDisplayModeId = 0
-                        layoutParams.preferredRefreshRate = 0f
-                    }
-                } else {
-                    val mode60 =
-                        modes.firstOrNull { kotlin.math.abs(it.refreshRate - 60f) < 1f }
-                            ?: modes.minByOrNull { kotlin.math.abs(it.refreshRate - 60f) }
-
-                    if (mode60 != null) {
-                        layoutParams.preferredDisplayModeId = mode60.modeId
-                        layoutParams.preferredRefreshRate = mode60.refreshRate
-                    } else {
-                        layoutParams.preferredRefreshRate = 60f
-                    }
-                }
-                window.attributes = layoutParams
-            } else {
-                val params = window.attributes
-                if (enableHighRefreshRate) {
-                    params.preferredRefreshRate = 0f
-                } else {
-                    params.preferredRefreshRate = 60f
-                }
-                window.attributes = params
-            }
+            applyRefreshRatePolicy(enableHighRefreshRate)
         }
 
         val darkTheme by rememberEnumPreference(DarkModeKey, defaultValue = DarkMode.ON)
@@ -787,7 +788,8 @@ class MainActivity : ComponentActivity() {
         ) {
             LuminousAmbientBackground(
                 ambientColor = themeColor,
-                isDark = useDarkTheme
+                isDark = useDarkTheme,
+                pureBlack = pureBlack,
             ) {
                 val currentDensity = LocalDensity.current
             val windowInfo = LocalWindowInfo.current
@@ -815,10 +817,7 @@ class MainActivity : ComponentActivity() {
 
             CompositionLocalProvider(LocalDensity provides scaledDensity) {
             BoxWithConstraints(
-                modifier =
-                    Modifier
-                        .fillMaxSize()
-                        .background(if (pureBlack) Color.Black else MaterialTheme.colorScheme.surface),
+                modifier = Modifier.fillMaxSize(),
             ) {
                 val density = LocalDensity.current
                 val configuration = LocalWindowInfo.current
@@ -1135,6 +1134,11 @@ class MainActivity : ComponentActivity() {
 
                 val baseBg = if (pureBlack) Color.Black else MaterialTheme.colorScheme.surfaceContainer
 
+                val downloadsState = downloadUtil.downloads.collectAsStateWithLifecycle()
+                val swipeToSongState = rememberPreference(SwipeToSongKey, defaultValue = false)
+                val cropAlbumArtState = rememberPreference(CropAlbumArtKey, defaultValue = false)
+                val gridItemSizeState = rememberEnumPreference(GridItemsSizeKey, GridItemSize.BIG)
+
                 CompositionLocalProvider(
                     LocalDatabase provides database,
                     LocalNavController provides navController,
@@ -1142,6 +1146,10 @@ class MainActivity : ComponentActivity() {
                     LocalPlayerConnection provides playerConnection,
                     LocalPlayerAwareWindowInsets provides playerAwareWindowInsets,
                     LocalDownloadUtil provides downloadUtil,
+                    LocalDownloadsState provides downloadsState,
+                    LocalSwipeToSongState provides swipeToSongState,
+                    LocalCropAlbumArtState provides cropAlbumArtState,
+                    LocalGridItemSizeState provides gridItemSizeState,
                     LocalShimmerTheme provides ShimmerTheme,
                     LocalSyncUtils provides syncUtils,
                     LocalListenTogetherManager provides listenTogetherManager,
@@ -1263,13 +1271,15 @@ class MainActivity : ComponentActivity() {
 
                     Scaffold(
                         snackbarHost = { SnackbarHost(snackbarHostState) },
+                        containerColor = Color.Transparent,
+                        contentColor = if (pureBlack) Color.White else MaterialTheme.colorScheme.onBackground,
                         topBar = {
                             Column {
                                 OfflineBanner(isOffline = !isNetworkConnected)
                                 AnimatedVisibility(
                                     visible = shouldShowTopBar,
-                                    enter = fadeIn(animationSpec = tween(durationMillis = 300)),
-                                    exit = fadeOut(animationSpec = tween(durationMillis = 200)),
+                                    enter = fadeIn(animationSpec = tween(durationMillis = 220, easing = SargamNavTransitions.FadeInEasing)),
+                                    exit = fadeOut(animationSpec = tween(durationMillis = 120, easing = SargamNavTransitions.FadeOutEasing)),
                                 ) {
                                     Row {
                                     TopAppBar(
@@ -1330,8 +1340,8 @@ class MainActivity : ComponentActivity() {
                                         scrollBehavior = topAppBarScrollBehavior,
                                         colors =
                                             TopAppBarDefaults.topAppBarColors(
-                                                containerColor = if (pureBlack) Color.Black else MaterialTheme.colorScheme.surfaceContainer,
-                                                scrolledContainerColor = if (pureBlack) Color.Black else MaterialTheme.colorScheme.surfaceContainer,
+                                                containerColor = if (pureBlack) Color.Black else MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f),
+                                                scrolledContainerColor = if (pureBlack) Color.Black else MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
                                                 titleContentColor = MaterialTheme.colorScheme.onSurface,
                                                 actionIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 navigationIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1537,8 +1547,7 @@ class MainActivity : ComponentActivity() {
                                     {
                                         navController.navigate("recognition") {
                                             launchSingleTop = true
-                                        }
-                                    }
+                                        } }
                                 }
 
                             if (showRail && currentRoute != "wrapped") {
@@ -1551,7 +1560,7 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                             Box(Modifier.weight(1f)) {
-                                // NavHost with animations (Material 3 Expressive style)
+                                // NavHost with ColorOS 17-inspired fluid screen transitions
                                 NavHost(
                                     navController = navController,
                                     startDestination =
@@ -1561,44 +1570,32 @@ class MainActivity : ComponentActivity() {
                                             else -> Screens.Home
                                         }.route,
                                     enterTransition = {
-                                        val currentRouteIndex = routeIndexMap[targetState.destination.route] ?: -1
-                                        val previousRouteIndex = routeIndexMap[initialState.destination.route] ?: -1
-
-                                        if (currentRouteIndex == -1 || currentRouteIndex > previousRouteIndex) {
-                                            slideInHorizontally { it / 8 } + fadeIn(tween(200))
-                                        } else {
-                                            slideInHorizontally { -it / 8 } + fadeIn(tween(200))
-                                        }
+                                        SargamNavTransitions.resolveEnterTransition(
+                                            initialRoute = initialState.destination.route,
+                                            targetRoute = targetState.destination.route,
+                                            routeIndexMap = routeIndexMap,
+                                        )
                                     },
                                     exitTransition = {
-                                        val currentRouteIndex = routeIndexMap[initialState.destination.route] ?: -1
-                                        val targetRouteIndex = routeIndexMap[targetState.destination.route] ?: -1
-
-                                        if (targetRouteIndex == -1 || targetRouteIndex > currentRouteIndex) {
-                                            slideOutHorizontally { -it / 8 } + fadeOut(tween(200))
-                                        } else {
-                                            slideOutHorizontally { it / 8 } + fadeOut(tween(200))
-                                        }
+                                        SargamNavTransitions.resolveExitTransition(
+                                            initialRoute = initialState.destination.route,
+                                            targetRoute = targetState.destination.route,
+                                            routeIndexMap = routeIndexMap,
+                                        )
                                     },
                                     popEnterTransition = {
-                                        val currentRouteIndex = routeIndexMap[targetState.destination.route] ?: -1
-                                        val previousRouteIndex = routeIndexMap[initialState.destination.route] ?: -1
-
-                                        if (previousRouteIndex != -1 && previousRouteIndex < currentRouteIndex) {
-                                            slideInHorizontally { it / 8 } + fadeIn(tween(200))
-                                        } else {
-                                            slideInHorizontally { -it / 8 } + fadeIn(tween(200))
-                                        }
+                                        SargamNavTransitions.resolvePopEnterTransition(
+                                            initialRoute = initialState.destination.route,
+                                            targetRoute = targetState.destination.route,
+                                            routeIndexMap = routeIndexMap,
+                                        )
                                     },
                                     popExitTransition = {
-                                        val currentRouteIndex = routeIndexMap[initialState.destination.route] ?: -1
-                                        val targetRouteIndex = routeIndexMap[targetState.destination.route] ?: -1
-
-                                        if (currentRouteIndex != -1 && currentRouteIndex < targetRouteIndex) {
-                                            slideOutHorizontally { -it / 8 } + fadeOut(tween(200))
-                                        } else {
-                                            slideOutHorizontally { it / 8 } + fadeOut(tween(200))
-                                        }
+                                        SargamNavTransitions.resolvePopExitTransition(
+                                            initialRoute = initialState.destination.route,
+                                            targetRoute = targetState.destination.route,
+                                            routeIndexMap = routeIndexMap,
+                                        )
                                     },
                                     modifier = Modifier.nestedScroll(topAppBarScrollBehavior.nestedScrollConnection),
                                 ) {
@@ -1608,6 +1605,7 @@ class MainActivity : ComponentActivity() {
                                         latestVersionName = latestVersionName,
                                         activity = this@MainActivity,
                                         snackbarHostState = snackbarHostState,
+                                        routeIndexMap = routeIndexMap,
                                     )
                                 }
                             }
@@ -1944,3 +1942,7 @@ val LocalListenTogetherManager = staticCompositionLocalOf<com.metrolist.music.li
 val LocalChangelogState = staticCompositionLocalOf<MutableState<Boolean>> { error("No LocalChangelogState provided") }
 val LocalIsPlayerExpanded = compositionLocalOf { false }
 val LocalNetworkConnectivity = staticCompositionLocalOf<NetworkConnectivityObserver?> { null }
+val LocalDownloadsState = staticCompositionLocalOf<State<Map<String, Download>>?> { null }
+val LocalSwipeToSongState = staticCompositionLocalOf<State<Boolean>?> { null }
+val LocalCropAlbumArtState = staticCompositionLocalOf<State<Boolean>?> { null }
+val LocalGridItemSizeState = staticCompositionLocalOf<State<GridItemSize>?> { null }

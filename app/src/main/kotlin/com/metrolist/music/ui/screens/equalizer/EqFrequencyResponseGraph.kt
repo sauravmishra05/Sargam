@@ -1,16 +1,27 @@
 package com.metrolist.music.ui.screens.equalizer
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -18,6 +29,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -29,7 +41,6 @@ import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.log10
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -46,139 +57,193 @@ private data class BiquadCoeffs(
 private const val SAMPLE_RATE = 48000
 private const val MIN_FREQ = 20.0
 private const val MAX_FREQ = 20000.0
-private const val GRAPH_PADDING_LEFT = 40f
-private const val GRAPH_PADDING_RIGHT = 8f
-private const val GRAPH_PADDING_TOP = 8f
+private const val GRAPH_PADDING_LEFT = 42f
+private const val GRAPH_PADDING_RIGHT = 12f
+private const val GRAPH_PADDING_TOP = 12f
 private const val GRAPH_PADDING_BOTTOM = 24f
 
 /**
- * Frequency response graph for an EQ profile.
- * Draws a curve showing the combined magnitude response of all bands.
+ * Frequency response graph for Sargam Audio Engine.
+ * Draws a smooth curve showing the combined magnitude response of all active EQ bands.
+ * Animates band gain transitions when switching presets or toggling master ON/OFF.
  */
 @Composable
 fun EqFrequencyResponseGraph(
     bands: List<ParametricEQBand>,
     preamp: Double,
     modifier: Modifier = Modifier,
+    engineEnabled: Boolean = true,
 ) {
     val textMeasurer = rememberTextMeasurer()
+    val primaryColor = MaterialTheme.colorScheme.primary
     val surfaceColor = MaterialTheme.colorScheme.surfaceContainer
-    val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+    val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-    val curveColor = MaterialTheme.colorScheme.primary
-    val fillColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
-    val zeroLineColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-    val labelStyle = TextStyle(fontSize = 10.sp, color = labelColor)
+    val zeroLineColor = primaryColor.copy(alpha = 0.35f)
+    val labelStyle = TextStyle(fontSize = 9.sp, color = labelColor, fontWeight = FontWeight.Medium)
 
-    // Pre-compute coefficients and response curve
-    val graphData = remember(bands, preamp) {
-        computeGraphData(bands, preamp)
+    // Animate each band gain smoothly so graph transitions seamlessly when switching presets or toggling ON/OFF
+    val animatedBands = bands.mapIndexed { index, band ->
+        val targetGain = if (engineEnabled && band.enabled) band.gain.toFloat() else 0f
+        val animatedGain by animateFloatAsState(
+            targetValue = targetGain,
+            animationSpec = tween(durationMillis = 350, easing = FastOutSlowInEasing),
+            label = "band_gain_$index"
+        )
+        band.copy(gain = animatedGain.toDouble(), enabled = true)
+    }
+
+    val graphData = remember(animatedBands, preamp) {
+        computeGraphData(animatedBands, preamp)
     }
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        shape = RoundedCornerShape(12.dp),
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(16.dp),
         color = surfaceColor,
-        tonalElevation = 2.dp
+        tonalElevation = 1.dp
     ) {
-        Canvas(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(200.dp)
-                .padding(4.dp)
+                .padding(12.dp)
         ) {
-            val plotLeft = GRAPH_PADDING_LEFT
-            val plotRight = size.width - GRAPH_PADDING_RIGHT
-            val plotTop = GRAPH_PADDING_TOP
-            val plotBottom = size.height - GRAPH_PADDING_BOTTOM
-            val plotWidth = plotRight - plotLeft
-            val plotHeight = plotBottom - plotTop
-
-            val dbTop = graphData.dbTop
-            val dbBottom = graphData.dbBottom
-            val dbRange = graphData.dbRange
-            val dbStep = graphData.dbStep
-
-            // Helper: frequency -> x
-            fun freqToX(freq: Double): Float {
-                val logMin = log10(MIN_FREQ)
-                val logMax = log10(MAX_FREQ)
-                val logF = log10(freq)
-                return plotLeft + ((logF - logMin) / (logMax - logMin) * plotWidth).toFloat()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "FREQUENCY RESPONSE",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    letterSpacing = 1.sp
+                )
+                Text(
+                    text = if (engineEnabled) "±12 dB Range" else "Neutral (Bypassed)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
-            // Helper: dB -> y
-            fun dbToY(db: Double): Float {
-                return plotTop + ((dbTop - db) / dbRange * plotHeight).toFloat()
-            }
+            Spacer(modifier = Modifier.height(8.dp))
 
-            // Draw horizontal grid lines + dB labels
-            clipRect(0f, 0f, size.width, size.height) {
-                var db = dbBottom
-                while (db <= dbTop) {
-                    val y = dbToY(db)
-                    val isZero = abs(db) < 0.01
-                    drawLine(
-                        color = if (isZero) zeroLineColor else gridColor,
-                        start = Offset(plotLeft, y),
-                        end = Offset(plotRight, y),
-                        strokeWidth = if (isZero) 1.5f else 0.5f
-                    )
-                    // Label
-                    val labelText = if (db == 0.0) "0" else {
-                        if (db == db.toLong().toDouble()) db.toLong().toString()
-                        else String.format("%.1f", db)
-                    }
-                    drawDbLabel(textMeasurer, labelText, labelStyle, y, plotLeft)
-                    db += dbStep
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(160.dp)
+            ) {
+                val plotLeft = GRAPH_PADDING_LEFT
+                val plotRight = size.width - GRAPH_PADDING_RIGHT
+                val plotTop = GRAPH_PADDING_TOP
+                val plotBottom = size.height - GRAPH_PADDING_BOTTOM
+                val plotWidth = plotRight - plotLeft
+                val plotHeight = plotBottom - plotTop
+
+                val dbTop = graphData.dbTop
+                val dbBottom = graphData.dbBottom
+                val dbRange = graphData.dbRange
+                val dbStep = graphData.dbStep
+
+                // Helper: frequency -> x
+                fun freqToX(freq: Double): Float {
+                    val logMin = log10(MIN_FREQ)
+                    val logMax = log10(MAX_FREQ)
+                    val logF = log10(freq)
+                    return plotLeft + ((logF - logMin) / (logMax - logMin) * plotWidth).toFloat()
                 }
 
-                // Draw vertical grid lines + Hz labels
-                val freqLandmarks = listOf(100.0, 1000.0, 10000.0)
-                val freqLabels = listOf("100", "1k", "10k")
-                for (i in freqLandmarks.indices) {
-                    val x = freqToX(freqLandmarks[i])
-                    drawLine(
-                        color = gridColor,
-                        start = Offset(x, plotTop),
-                        end = Offset(x, plotBottom),
-                        strokeWidth = 0.5f
-                    )
-                    val measured = textMeasurer.measure(freqLabels[i], labelStyle)
-                    drawText(
-                        textLayoutResult = measured,
-                        topLeft = Offset(x - measured.size.width / 2f, plotBottom + 4f)
-                    )
+                // Helper: dB -> y
+                fun dbToY(db: Double): Float {
+                    return plotTop + ((dbTop - db) / dbRange * plotHeight).toFloat()
                 }
 
-                // Draw the response curve
-                if (graphData.points.isNotEmpty()) {
-                    val curvePath = Path()
-                    val fillPath = Path()
+                clipRect(0f, 0f, size.width, size.height) {
+                    // Draw horizontal grid lines + dB labels
+                    var db = dbBottom
+                    while (db <= dbTop) {
+                        val y = dbToY(db)
+                        val isZero = abs(db) < 0.01
+                        drawLine(
+                            color = if (isZero) zeroLineColor else gridColor,
+                            start = Offset(plotLeft, y),
+                            end = Offset(plotRight, y),
+                            strokeWidth = if (isZero) 1.5f else 0.5f
+                        )
 
-                    val firstX = freqToX(graphData.points.first().first)
-                    val firstY = dbToY(graphData.points.first().second)
-                    curvePath.moveTo(firstX, firstY)
-                    fillPath.moveTo(firstX, plotBottom)
-                    fillPath.lineTo(firstX, firstY)
-
-                    for (i in 1 until graphData.points.size) {
-                        val (freq, db2) = graphData.points[i]
-                        val x = freqToX(freq)
-                        val y = dbToY(db2)
-                        curvePath.lineTo(x, y)
-                        fillPath.lineTo(x, y)
+                        val labelText = if (isZero) "0dB" else {
+                            val intVal = db.toInt()
+                            if (intVal > 0) "+$intVal" else "$intVal"
+                        }
+                        drawDbLabel(textMeasurer, labelText, labelStyle, y, plotLeft)
+                        db += dbStep
                     }
 
-                    // Close fill path down to bottom of plot
-                    val lastX = freqToX(graphData.points.last().first)
-                    fillPath.lineTo(lastX, plotBottom)
-                    fillPath.close()
+                    // Draw vertical grid lines + Hz labels
+                    val freqLandmarks = listOf(100.0, 1000.0, 10000.0)
+                    val freqLabels = listOf("100Hz", "1kHz", "10kHz")
+                    for (i in freqLandmarks.indices) {
+                        val x = freqToX(freqLandmarks[i])
+                        drawLine(
+                            color = gridColor,
+                            start = Offset(x, plotTop),
+                            end = Offset(x, plotBottom),
+                            strokeWidth = 0.5f
+                        )
+                        val measured = textMeasurer.measure(freqLabels[i], labelStyle)
+                        drawText(
+                            textLayoutResult = measured,
+                            topLeft = Offset(x - measured.size.width / 2f, plotBottom + 4f)
+                        )
+                    }
 
-                    drawPath(fillPath, color = fillColor)
-                    drawPath(curvePath, color = curveColor, style = Stroke(width = 2.dp.toPx()))
+                    // Draw response curve and smooth filled area
+                    if (graphData.points.isNotEmpty()) {
+                        val curvePath = Path()
+                        val fillPath = Path()
+
+                        val firstX = freqToX(graphData.points.first().first)
+                        val firstY = dbToY(graphData.points.first().second)
+                        curvePath.moveTo(firstX, firstY)
+
+                        val zeroY = dbToY(0.0)
+                        fillPath.moveTo(firstX, zeroY)
+                        fillPath.lineTo(firstX, firstY)
+
+                        for (i in 1 until graphData.points.size) {
+                            val (freq, dbVal) = graphData.points[i]
+                            val x = freqToX(freq)
+                            val y = dbToY(dbVal)
+                            curvePath.lineTo(x, y)
+                            fillPath.lineTo(x, y)
+                        }
+
+                        val lastX = freqToX(graphData.points.last().first)
+                        fillPath.lineTo(lastX, zeroY)
+                        fillPath.close()
+
+                        // Gradient fill under curve
+                        val fillBrush = Brush.verticalGradient(
+                            colors = listOf(
+                                primaryColor.copy(alpha = if (engineEnabled) 0.30f else 0.06f),
+                                primaryColor.copy(alpha = 0.01f)
+                            ),
+                            startY = plotTop,
+                            endY = plotBottom
+                        )
+
+                        drawPath(fillPath, brush = fillBrush)
+                        drawPath(
+                            path = curvePath,
+                            color = if (engineEnabled) primaryColor else labelColor.copy(alpha = 0.4f),
+                            style = Stroke(width = 2.5.dp.toPx())
+                        )
+                    }
                 }
             }
         }
@@ -240,9 +305,9 @@ private fun computeGraphData(bands: List<ParametricEQBand>, preamp: Double): Gra
     }
 
     // Always center on 0 dB — symmetric range based on whichever extreme is larger
-    val dbStep = 2.5
+    val dbStep = 3.0
     val peakAbs = max(abs(minDb), abs(maxDb))
-    val halfRange = max(ceil((peakAbs + 1.0) / dbStep) * dbStep, dbStep)
+    val halfRange = max(ceil((peakAbs + 1.0) / dbStep) * dbStep, 12.0)
 
     return GraphData(
         points = points,

@@ -22,6 +22,12 @@ fun Song.toMediaItem() = MediaItem.Builder()
     .setMediaId(song.id)
     .setUri(song.id)
     .setCustomCacheKey(song.id)
+    .apply {
+        val mime = format?.mimeType
+        if (song.isLocal && !mime.isNullOrBlank()) {
+            setMimeType(mime)
+        }
+    }
     .setTag(toMediaMetadata())
     .setMediaMetadata(
         androidx.media3.common.MediaMetadata.Builder()

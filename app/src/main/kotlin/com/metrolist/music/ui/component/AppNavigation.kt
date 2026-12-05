@@ -31,13 +31,22 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.metrolist.music.ui.theme.SargamEmeraldAccent
 import com.metrolist.music.ui.theme.liquidGlassCard
 import com.metrolist.music.ui.screens.Screens
 import kotlinx.coroutines.delay
@@ -153,16 +162,60 @@ fun AppNavigationBar(
     slimNav: Boolean = false,
     onSearchLongClick: (() -> Unit)? = null
 ) {
-    val isDark = androidx.compose.foundation.isSystemInDarkTheme()
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val containerColor = if (pureBlack) Color.Black.copy(alpha = 0.92f) else if (isDark) Color(0xDC121820) else Color(0xECFFFFFF)
     val contentColor = if (pureBlack) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+    val rimAccentColor = if (isDark) SargamEmeraldAccent else MaterialTheme.colorScheme.primary
     val haptics = LocalHapticFeedback.current
     val viewConfiguration = LocalViewConfiguration.current
+
+    val selectedIndex = remember(currentRoute, navigationItems) {
+        navigationItems.indexOfFirst { isRouteSelected(currentRoute, it.route, navigationItems) }
+    }
+    val tabCount = navigationItems.size.coerceAtLeast(1)
+    val animatedIndexState = animateFloatAsState(
+        targetValue = selectedIndex.coerceAtLeast(0).toFloat(),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 360f),
+        label = "navBarRimIndex",
+    )
+    val rimVisibilityState = animateFloatAsState(
+        targetValue = if (selectedIndex >= 0) 1f else 0f,
+        animationSpec = tween(durationMillis = 220),
+        label = "navBarRimVisibility",
+    )
 
     NavigationBar(
         modifier = modifier
             .padding(horizontal = 12.dp, vertical = 6.dp)
-            .liquidGlassCard(shape = RoundedCornerShape(28.dp), elevation = 8.dp),
+            .liquidGlassCard(
+                shape = RoundedCornerShape(28.dp),
+                elevation = 8.dp,
+                isDark = isDark,
+            )
+            .drawWithContent {
+                drawContent()
+                val rimVisibility = rimVisibilityState.value
+                if (rimVisibility > 0.01f && size.width > 0f) {
+                    val centerX = size.width * ((animatedIndexState.value + 0.5f) / tabCount)
+                    val radius = (size.width / tabCount).coerceAtLeast(size.height) * 0.95f
+                    val cornerRadiusPx = 28.dp.toPx()
+                    val strokeWidthPx = 1.25.dp.toPx()
+                    val glowAlpha = (if (pureBlack) 0.28f else if (isDark) 0.42f else 0.34f) * rimVisibility
+
+                    drawRoundRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                rimAccentColor.copy(alpha = glowAlpha),
+                                Color.Transparent,
+                            ),
+                            center = Offset(centerX, 0f),
+                            radius = radius,
+                        ),
+                        cornerRadius = CornerRadius(cornerRadiusPx, cornerRadiusPx),
+                        style = Stroke(width = strokeWidthPx),
+                    )
+                }
+            },
         containerColor = containerColor,
         contentColor = contentColor
     ) {
@@ -177,6 +230,7 @@ fun AppNavigationBar(
 
             val isSearchItem = screen == Screens.Search && onSearchLongClick != null
             val interactionSource = remember { MutableInteractionSource() }
+            val isPressed by interactionSource.collectIsPressedAsState()
 
             // Long press detection using InteractionSource
             if (isSearchItem) {
@@ -204,9 +258,13 @@ fun AppNavigationBar(
                 }
             }
 
-            val iconScale by animateFloatAsState(
-                targetValue = if (isSelected) 1.15f else 1.0f,
-                animationSpec = spring(dampingRatio = 0.65f, stiffness = 350f),
+            val iconScaleState = animateFloatAsState(
+                targetValue = when {
+                    isPressed -> 0.90f
+                    isSelected -> 1.15f
+                    else -> 1.0f
+                },
+                animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
                 label = "navIconScale"
             )
 
@@ -225,8 +283,9 @@ fun AppNavigationBar(
                         painter = painterResource(id = iconRes),
                         contentDescription = stringResource(screen.titleId),
                         modifier = Modifier.graphicsLayer {
-                            scaleX = iconScale
-                            scaleY = iconScale
+                            val scale = iconScaleState.value
+                            scaleX = scale
+                            scaleY = scale
                         }
                     )
                 },

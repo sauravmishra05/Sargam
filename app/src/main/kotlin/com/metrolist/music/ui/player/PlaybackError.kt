@@ -22,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -31,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.PlaybackException
 import com.metrolist.music.R
+import com.metrolist.music.utils.toUserFriendlyMessage
 
 @Composable
 fun PlaybackError(
@@ -60,12 +62,16 @@ fun PlaybackError(
                     rawErrorMessage.contains("canceled", ignoreCase = true) ||
                     rawErrorMessage.contains("cancellat", ignoreCase = true))
     
-    val errorMessage = if (isAgeRestricted) {
-        "This app does not support playing age-restricted songs. We are working on fixing this issue."
-    } else if (isJobCancelled) {
-        stringResource(R.string.error_job_cancelled)
-    } else {
-        rawErrorMessage
+    val context = LocalContext.current
+
+    val errorMessage = when {
+        isAgeRestricted -> "This app does not support playing age-restricted songs."
+        isJobCancelled -> stringResource(R.string.error_job_cancelled)
+        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+        rawErrorMessage.contains("Unable to resolve host", ignoreCase = true) ||
+        rawErrorMessage.contains("ConnectException", ignoreCase = true) -> stringResource(R.string.no_internet_connection) + "\n" + stringResource(R.string.check_connection_retry)
+        else -> (error as Throwable).toUserFriendlyMessage(context)
     }
     
     Column(

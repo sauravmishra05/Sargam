@@ -5,6 +5,8 @@
 
 package com.metrolist.music.ui.screens.settings
 
+import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,33 +23,26 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import androidx.navigation.NavController
 import com.metrolist.music.BuildConfig
 import com.metrolist.music.LocalPlayerAwareWindowInsets
@@ -55,52 +50,32 @@ import com.metrolist.music.R
 import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.utils.backToMain
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun DeveloperAvatar(
-    sizeDp: Int,
-    modifier: Modifier = Modifier,
-    shape: Shape = MaterialShapes.Cookie9Sided.toShape(),
-    contentDescription: String? = null
-) {
-    Surface(
-        modifier = modifier.size(sizeDp.dp),
-        shape = shape,
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        tonalElevation = 4.dp,
-    ) {
-        Image(
-            painter = painterResource(R.drawable.about_icon),
-            contentDescription = contentDescription,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
+private fun openInstagram(context: Context, url: String) {
+    val uri = url.toUri()
+    val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+        setPackage("com.instagram.android")
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
-}
-
-@Composable
-private fun DeveloperSocials(
-    uriHandler: UriHandler
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Center
-    ) {
-        FilledTonalButton(
-            onClick = { uriHandler.openUri("https://www.instagram.com/saurav_mishra_05?stkn=MTVyd2FsYWloeXpqaQ==") },
-            modifier = Modifier.fillMaxWidth().height(48.dp)
-        ) {
-            Icon(painterResource(R.drawable.instagram), contentDescription = "Instagram")
+    try {
+        context.startActivity(intent)
+    } catch (_: Exception) {
+        val browserIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            context.startActivity(browserIntent)
+        } catch (_: Exception) {
+            // ignore
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AboutScreen(
     navController: NavController,
 ) {
-    val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
     val windowInsets = LocalPlayerAwareWindowInsets.current
 
     Column(
@@ -132,27 +107,30 @@ fun AboutScreen(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Image(
-                        painter = painterResource(R.drawable.ic_launcher_sargam),
-                        contentDescription = stringResource(R.string.metrolist),
-                        modifier = Modifier.size(64.dp).clip(CircleShape)
+                        painter = painterResource(R.drawable.ic_logo_oval),
+                        contentDescription = null,
+                        modifier = Modifier.size(84.dp)
+                    )
+                    Image(
+                        painter = painterResource(R.drawable.about_icon),
+                        contentDescription = stringResource(R.string.app_name),
+                        modifier = Modifier.size(64.dp)
                     )
                 }
-
+        
                 Spacer(Modifier.width(20.dp))
-
+        
                 Column {
-                    val metrolistName = "Sargam"
-
                     Text(
-                        text = metrolistName,
+                        text = stringResource(R.string.app_name),
                         style = MaterialTheme.typography.headlineLarge,
                         fontWeight = FontWeight.Black,
                         color = MaterialTheme.colorScheme.onSurface,
                         letterSpacing = (-0.5).sp
                     )
-
+            
                     Spacer(Modifier.height(8.dp))
-
+            
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -168,7 +146,7 @@ fun AboutScreen(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
-
+                        
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
@@ -203,72 +181,56 @@ fun AboutScreen(
 
         Spacer(Modifier.height(24.dp))
 
-        // Lead Developer Hero Card
+        // Lead Developer Card
         ElevatedCard(
             shape = RoundedCornerShape(32.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier.padding(24.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.Start
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(20.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    DeveloperAvatar(
-                        sizeDp = 110,
-                        contentDescription = "Saurav Mishra"
-                    )
+                Text(
+                    text = stringResource(R.string.credits_lead_developer),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
+                )
 
-                    Column(
-                        verticalArrangement = Arrangement.Center
+                Spacer(Modifier.height(4.dp))
+
+                Text(
+                    text = "Saurav Mishra",
+                    style = MaterialTheme.typography.headlineLarge,
+                    fontWeight = FontWeight.Black,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    lineHeight = 38.sp,
+                    letterSpacing = (-0.5).sp
+                )
+
+                Spacer(Modifier.height(20.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Start
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            openInstagram(
+                                context,
+                                "https://www.instagram.com/saurav_mishra_05/"
+                            )
+                        },
+                        modifier = Modifier.height(48.dp)
                     ) {
-                        Text(
-                            text = "Saurav Mishra",
-                            style = MaterialTheme.typography.headlineLarge,
-                            fontWeight = FontWeight.Black,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            lineHeight = 38.sp,
-                            letterSpacing = (-0.5).sp
-                        )
-                        Text(
-                            text = stringResource(R.string.credits_lead_developer),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
+                        Icon(
+                            painter = painterResource(R.drawable.instagram),
+                            contentDescription = stringResource(R.string.credits_instagram)
                         )
                     }
                 }
-
-                Spacer(Modifier.height(24.dp))
-
-                DeveloperSocials(uriHandler)
-            }
-        }
-
-        Spacer(Modifier.height(24.dp))
-
-        // About Sargam Info Card
-        ElevatedCard(
-            shape = RoundedCornerShape(32.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp)
-            ) {
-                Text(
-                    text = "About Sargam",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    text = "Sargam is a modern music app designed for music discovery and playback. Search for songs, explore music, manage playlists, and enjoy a clean and smooth listening experience.\n\nSargam is built to provide a simple, fast, and enjoyable music experience with useful playback and music-management features.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         }
 

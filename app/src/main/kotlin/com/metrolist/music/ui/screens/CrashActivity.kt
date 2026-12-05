@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import com.metrolist.music.BuildConfig
 import com.metrolist.music.R
 import com.metrolist.music.ui.theme.MetrolistTheme
 import com.metrolist.music.utils.CrashHandler
@@ -74,14 +75,14 @@ class CrashActivity : ComponentActivity() {
         try {
             // Create crash log file
             val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val fileName = "metrolist_crash_$timestamp.txt"
+            val fileName = "sargam_crash_$timestamp.txt"
             val crashFile = File(cacheDir, fileName)
             crashFile.writeText(crashLog)
             
             // Get URI using FileProvider
             val uri = FileProvider.getUriForFile(
                 this,
-                "${packageName}.FileProvider",
+                "${BuildConfig.APPLICATION_ID}.provider",
                 crashFile
             )
             

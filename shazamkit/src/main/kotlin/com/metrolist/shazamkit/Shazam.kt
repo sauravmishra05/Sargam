@@ -87,11 +87,9 @@ object Shazam {
     }
 
     private val userAgents = listOf(
-        "Dalvik/2.1.0 (Linux; U; Android 5.0.2; VS980 4G Build/LRX22G)",
-        "Dalvik/1.6.0 (Linux; U; Android 4.4.2; SM-T210 Build/KOT49H)",
-        "Dalvik/2.1.0 (Linux; U; Android 5.1.1; SM-P905V Build/LMY47X)",
-        "Dalvik/2.1.0 (Linux; U; Android 6.0.1; SM-G920F Build/MMB29K)",
-        "Dalvik/2.1.0 (Linux; U; Android 5.0; SM-G900F Build/LRX21T)"
+        "Shazam/14.2.0 (Android; Android 14; Build/UP1A.231005.007)",
+        "Shazam/13.25.0 (Android; Android 13; Build/TP1A.220624.014)",
+        "Shazam/12.11.0 (Android; Android 12; Build/SP1A.210812.016)"
     )
 
     private val timezones = listOf(
@@ -446,7 +444,6 @@ object Shazam {
         val signature: String,
         val sampleDurationMs: Long
     ) {
-        private val mutex = Mutex()
         private var result: Result<RecognitionResult>? = null
         private var isCompleted = false
 

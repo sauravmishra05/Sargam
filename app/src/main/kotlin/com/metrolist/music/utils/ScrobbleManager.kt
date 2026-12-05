@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import timber.log.Timber
 import kotlin.math.min
 
 class ScrobbleManager(
@@ -59,11 +60,11 @@ class ScrobbleManager(
 
     private fun startScrobbleTimer(metadata: MediaMetadata, duration: Long? = null) {
         scrobbleJob?.cancel()
-        val duration = duration?.toInt()?.div(1000) ?: metadata.duration
+        val durationSec = duration?.toInt()?.div(1000) ?: metadata.duration
 
-        if (duration <= minSongDuration) return
+        if (durationSec <= minSongDuration) return
 
-        val threshold = duration * 1000L * scrobbleDelayPercent
+        val threshold = durationSec * 1000L * scrobbleDelayPercent
         scrobbleRemainingMillis = min(threshold.toLong(), scrobbleDelaySeconds * 1000L)
 
         if (scrobbleRemainingMillis <= 0) {
@@ -72,9 +73,14 @@ class ScrobbleManager(
         }
         scrobbleTimerStartedAt = System.currentTimeMillis()
         scrobbleJob = scope.launch {
-            delay(scrobbleRemainingMillis)
-            scrobbleSong(metadata)
-            scrobbleJob = null
+            try {
+                delay(scrobbleRemainingMillis)
+                scrobbleSong(metadata)
+            } catch (e: Exception) {
+                Timber.tag("ScrobbleManager").w(e, "Scrobble timer cancelled or failed")
+            } finally {
+                scrobbleJob = null
+            }
         }
     }
 
@@ -85,7 +91,6 @@ class ScrobbleManager(
             scrobbleRemainingMillis -= elapsed
             if (scrobbleRemainingMillis < 0) scrobbleRemainingMillis = 0
             scrobbleTimerStartedAt = 0L
-        } else {
         }
     }
 
@@ -94,9 +99,14 @@ class ScrobbleManager(
         scrobbleJob?.cancel()
         scrobbleTimerStartedAt = System.currentTimeMillis()
         scrobbleJob = scope.launch {
-            delay(scrobbleRemainingMillis)
-            scrobbleSong(metadata)
-            scrobbleJob = null
+            try {
+                delay(scrobbleRemainingMillis)
+                scrobbleSong(metadata)
+            } catch (e: Exception) {
+                Timber.tag("ScrobbleManager").w(e, "Scrobble resume timer cancelled or failed")
+            } finally {
+                scrobbleJob = null
+            }
         }
     }
 
@@ -108,24 +118,32 @@ class ScrobbleManager(
 
     private fun scrobbleSong(metadata: MediaMetadata) {
         scope.launch {
-            LastFM.scrobble(
-                artist = metadata.artists.joinToString { it.name },
-                track = metadata.title,
-                duration = metadata.duration,
-                timestamp = songStartedAt,
-                album = metadata.album?.title,
-            )
+            try {
+                LastFM.scrobble(
+                    artist = metadata.artists.joinToString { it.name },
+                    track = metadata.title,
+                    duration = metadata.duration,
+                    timestamp = songStartedAt,
+                    album = metadata.album?.title,
+                )
+            } catch (e: Exception) {
+                Timber.tag("ScrobbleManager").w(e, "Failed to scrobble track")
+            }
         }
     }
 
     private fun updateNowPlaying(metadata: MediaMetadata) {
         scope.launch {
-            LastFM.updateNowPlaying(
-                artist = metadata.artists.joinToString { it.name },
-                track = metadata.title,
-                album = metadata.album?.title,
-                duration = metadata.duration
-            )
+            try {
+                LastFM.updateNowPlaying(
+                    artist = metadata.artists.joinToString { it.name },
+                    track = metadata.title,
+                    album = metadata.album?.title,
+                    duration = metadata.duration
+                )
+            } catch (e: Exception) {
+                Timber.tag("ScrobbleManager").w(e, "Failed to update now playing")
+            }
         }
     }
 

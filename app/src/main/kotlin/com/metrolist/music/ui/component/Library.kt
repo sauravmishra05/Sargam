@@ -6,11 +6,14 @@
 package com.metrolist.music.ui.component
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import com.metrolist.innertube.models.PlaylistItem
@@ -71,12 +74,16 @@ fun LibraryArtistGridItem(
     modifier: Modifier = Modifier
 ) {
     val navController = LocalNavController.current
+    val itemInteractionSource = remember { MutableInteractionSource() }
     ArtistGridItem(
         artist = artist,
         fillMaxWidth = true,
+        interactionSource = itemInteractionSource,
         modifier = modifier
             .fillMaxWidth()
             .combinedClickable(
+                interactionSource = itemInteractionSource,
+                indication = LocalIndication.current,
                 onClick = {
                     navController.navigate("artist/${artist.id}")
                 },
@@ -142,15 +149,19 @@ fun LibraryAlbumGridItem(
     isPlaying: Boolean = false
 ) {
     val navController = LocalNavController.current
+    val itemInteractionSource = remember { MutableInteractionSource() }
     AlbumGridItem(
     album = album,
     isActive = isActive,
     isPlaying = isPlaying,
     coroutineScope = coroutineScope,
     fillMaxWidth = true,
+    interactionSource = itemInteractionSource,
     modifier = modifier
         .fillMaxWidth()
         .combinedClickable(
+            interactionSource = itemInteractionSource,
+            indication = LocalIndication.current,
             onClick = {
                 navController.navigate("album/${album.id}")
             },
@@ -243,12 +254,16 @@ fun LibraryPlaylistGridItem(
     modifier: Modifier = Modifier
 ) {
     val navController = LocalNavController.current
+    val itemInteractionSource = remember { MutableInteractionSource() }
     PlaylistGridItem(
     playlist = playlist,
     fillMaxWidth = true,
+    interactionSource = itemInteractionSource,
     modifier = modifier
         .fillMaxWidth()
         .combinedClickable(
+            interactionSource = itemInteractionSource,
+            indication = LocalIndication.current,
             onClick = {
                 if (!playlist.playlist.isEditable && playlist.songCount == 0 && playlist.playlist.browseId != null)
                     navController.navigate("online_playlist/${playlist.playlist.browseId}")

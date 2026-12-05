@@ -36,6 +36,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -66,17 +67,19 @@ fun BottomSheet(
     isExpandable: Boolean = true,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val density = LocalDensity.current
-    
-    Box(
-        modifier = modifier
-            .graphicsLayer {
-                // background fades during about 10%-61% progress
-                alpha = (1.4f * (state.progress.coerceAtLeast(0.1f) - 0.1f).pow(0.5f)).coerceIn(0f, 1f)
-            }
-            .fillMaxSize(),
-        content = background
-    )
+    val collapsedShape = remember { RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp) }
+
+    if (state.isBackgroundVisible) {
+        Box(
+            modifier = modifier
+                .graphicsLayer {
+                    // background fades during about 10%-61% progress
+                    alpha = (1.4f * (state.progress.coerceAtLeast(0.1f) - 0.1f).pow(0.5f)).coerceIn(0f, 1f)
+                }
+                .fillMaxSize(),
+            content = background
+        )
+    }
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -108,8 +111,7 @@ fun BottomSheet(
                 )
             }
             .graphicsLayer {
-                val cornerRadius = if (!state.isExpanded) 16.dp.toPx() else 0f
-                shape = RoundedCornerShape(topStart = cornerRadius, topEnd = cornerRadius)
+                shape = if (!state.isExpanded) collapsedShape else RectangleShape
                 clip = true
             }
     ) {
@@ -188,6 +190,10 @@ class BottomSheetState(
 
     val isExpanded by derivedStateOf {
         value == animatable.upperBound
+    }
+
+    val isBackgroundVisible by derivedStateOf {
+        value > collapsedBound
     }
 
     val progress by derivedStateOf {

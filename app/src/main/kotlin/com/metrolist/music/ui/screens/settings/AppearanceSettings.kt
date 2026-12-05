@@ -86,7 +86,6 @@ import com.metrolist.music.constants.PlayerBackgroundStyle
 import com.metrolist.music.constants.PlayerBackgroundStyleKey
 import com.metrolist.music.constants.PlayerButtonsStyle
 import com.metrolist.music.constants.PlayerButtonsStyleKey
-import com.metrolist.music.constants.PureBlackMiniPlayerKey
 import com.metrolist.music.constants.RespectAgentPositioningKey
 import com.metrolist.music.constants.SelectedThemeColorKey
 import com.metrolist.music.constants.ShowCachedPlaylistKey
@@ -610,12 +609,12 @@ fun AppearanceSettings(
                 showDefaultOpenTabDialog = false
             },
             title = stringResource(R.string.default_open_tab),
-            current = defaultOpenTab,
-            values = NavigationTab.values().toList(),
+            current = if (defaultOpenTab == NavigationTab.SEARCH) NavigationTab.HOME else defaultOpenTab,
+            values = listOf(NavigationTab.HOME, NavigationTab.LIBRARY),
             valueText = {
                 when (it) {
                     NavigationTab.HOME -> stringResource(R.string.home)
-                    NavigationTab.SEARCH -> stringResource(R.string.search)
+                    NavigationTab.SEARCH -> stringResource(R.string.home)
                     NavigationTab.LIBRARY -> stringResource(R.string.filter_library)
                 }
             },
@@ -1076,12 +1075,6 @@ fun AppearanceSettings(
         )
 
         Spacer(modifier = Modifier.height(27.dp))
-
-        val (pureBlackMiniPlayer, onPureBlackMiniPlayerChange) =
-            rememberPreference(
-                PureBlackMiniPlayerKey,
-                defaultValue = false,
-            )
 
         Material3SettingsGroup(
             title = stringResource(id = R.string.mini_player),
@@ -1622,8 +1615,7 @@ fun AppearanceSettings(
                         description = {
                             Text(
                                 when (defaultOpenTab) {
-                                    NavigationTab.HOME -> stringResource(R.string.home)
-                                    NavigationTab.SEARCH -> stringResource(R.string.search)
+                                    NavigationTab.HOME, NavigationTab.SEARCH -> stringResource(R.string.home)
                                     NavigationTab.LIBRARY -> stringResource(R.string.filter_library)
                                 },
                             )

@@ -32,19 +32,29 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.metrolist.music.BuildConfig
 import com.metrolist.music.LocalPlayerAwareWindowInsets
 import com.metrolist.music.R
 import com.metrolist.music.constants.AudioNormalizationKey
-import com.metrolist.music.constants.AudioOffload
-import com.metrolist.music.constants.AudioTrackPlaybackParamsKey
 import com.metrolist.music.constants.AudioQuality
 import com.metrolist.music.constants.AudioQualityKey
+import com.metrolist.music.constants.AutoEqSelectionMode
+import com.metrolist.music.constants.AutoHeadphonePresetKey
+import com.metrolist.music.constants.SmartPrefetchEnabledKey
+import com.metrolist.music.constants.SmartVolumeBoosterEnabledKey
+import com.metrolist.music.constants.SmartVolumeBoosterLevelKey
+import com.metrolist.music.constants.VolumeBoosterLevel
+import com.metrolist.music.constants.EnableAudioVisualizerKey
 import com.metrolist.music.constants.AutoDownloadOnLikeKey
 import com.metrolist.music.constants.CrossfadeDurationKey
 import com.metrolist.music.constants.CrossfadeEnabledKey
 import com.metrolist.music.constants.CrossfadeGaplessKey
+import com.metrolist.music.constants.CrossfeedMode
+import com.metrolist.music.constants.CrossfeedModeKey
+import com.metrolist.music.constants.DirectLosslessBypassDspKey
 import com.metrolist.music.constants.AutoLoadMoreKey
 import com.metrolist.music.constants.AutoRadioQueueKey
 import com.metrolist.music.constants.AutoSkipNextOnErrorKey
@@ -55,6 +65,8 @@ import com.metrolist.music.constants.HistoryDuration
 import com.metrolist.music.constants.KeepScreenOn
 import com.metrolist.music.constants.LoudnessLevel
 import com.metrolist.music.constants.LoudnessLevelKey
+import com.metrolist.music.constants.ReplayGainMode
+import com.metrolist.music.constants.ReplayGainModeKey
 import com.metrolist.music.constants.PauseOnMute
 import com.metrolist.music.constants.PersistentQueueKey
 import com.metrolist.music.constants.PersistentShuffleAcrossQueuesKey
@@ -67,8 +79,6 @@ import com.metrolist.music.constants.SimilarContent
 import com.metrolist.music.constants.SkipSilenceInstantKey
 import com.metrolist.music.constants.SkipSilenceKey
 import com.metrolist.music.constants.StopMusicOnTaskClearKey
-import com.metrolist.music.constants.VarispeedKey
-import com.metrolist.music.ui.component.DefaultDialog
 import com.metrolist.music.ui.component.EnumDialog
 import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.component.Material3SettingsGroup
@@ -88,7 +98,12 @@ import com.metrolist.music.ui.component.decodeDayTimes
 import com.metrolist.music.ui.component.encodeDayTimes
 import com.metrolist.music.constants.SleepTimerFadeOutKey
 import com.metrolist.music.constants.SleepTimerStopAfterCurrentSongKey
+import com.metrolist.music.eq.AudioOutputCategory
+import com.metrolist.music.eq.AutoEQManager
+import com.metrolist.music.eq.AutoEqCalibrationStatus
+import com.metrolist.music.eq.SargamSoundMode
 import com.metrolist.music.ui.utils.getLoudnessLevelLabel
+import com.metrolist.music.viewmodels.AutoEqSettingsViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -97,7 +112,7 @@ fun PlayerSettings(
 ) {
     val (audioQuality, onAudioQualityChange) = rememberEnumPreference(
         AudioQualityKey,
-        defaultValue = AudioQuality.HIGH
+        defaultValue = AudioQuality.AUTO
     )
     val (crossfadeEnabled, onCrossfadeEnabledChange) = rememberPreference(
         CrossfadeEnabledKey,
@@ -133,19 +148,48 @@ fun PlayerSettings(
         defaultValue = LoudnessLevel.BALANCED,
     )
 
-    val (audioOffload, onAudioOffloadChange) = rememberPreference(
-        key = AudioOffload,
-        defaultValue = false
+    val (replayGainMode, onReplayGainModeChange) = rememberEnumPreference(
+        ReplayGainModeKey,
+        defaultValue = ReplayGainMode.OFF,
     )
 
-    val (audioTrackPlaybackParams, onAudioTrackPlaybackParamsChange) = rememberPreference(
-        key = AudioTrackPlaybackParamsKey,
+    val (smartVolumeBoosterEnabled, onSmartVolumeBoosterEnabledChange) = rememberPreference(
+        SmartVolumeBoosterEnabledKey,
+        defaultValue = false,
+    )
+
+    val (volumeBoosterLevel, onVolumeBoosterLevelChange) = rememberEnumPreference(
+        SmartVolumeBoosterLevelKey,
+        defaultValue = VolumeBoosterLevel.BALANCED,
+    )
+
+    val (crossfeedMode, onCrossfeedModeChange) = rememberEnumPreference(
+        CrossfeedModeKey,
+        defaultValue = CrossfeedMode.OFF,
+    )
+
+    val (directLosslessBypass, onDirectLosslessBypassChange) = rememberPreference(
+        DirectLosslessBypassDspKey,
+        defaultValue = false,
+    )
+
+    val (autoHeadphonePreset, onAutoHeadphonePresetChange) = rememberPreference(
+        AutoHeadphonePresetKey,
+        defaultValue = "DISABLED"
+    )
+    val autoEqViewModel: AutoEqSettingsViewModel = hiltViewModel()
+    val autoEqState by autoEqViewModel.state.collectAsStateWithLifecycle()
+    val autoEqSavedProfiles by autoEqViewModel.savedProfiles.collectAsStateWithLifecycle()
+    var showAutoEqModeDialog by remember { mutableStateOf(false) }
+    var showAutoEqOverrideDialog by remember { mutableStateOf(false) }
+    var showAutoEqDeviceBindingDialog by remember { mutableStateOf(false) }
+    val (smartPrefetchEnabled, onSmartPrefetchEnabledChange) = rememberPreference(
+        SmartPrefetchEnabledKey,
         defaultValue = true
     )
-
-    val (varispeed, onVarispeedChange) = rememberPreference(
-        key = VarispeedKey,
-        defaultValue = false
+    val (enableAudioVisualizer, onEnableAudioVisualizerChange) = rememberPreference(
+        EnableAudioVisualizerKey,
+        defaultValue = true
     )
 
     val (enableGoogleCast, onEnableGoogleCastChange) = rememberPreference(
@@ -226,8 +270,23 @@ fun PlayerSettings(
     var showAudioQualityDialog by remember {
         mutableStateOf(false)
     }
+    var showHeadphonePresetDialog by remember {
+        mutableStateOf(false)
+    }
 
     var showLoudnessLevelDialog by remember {
+        mutableStateOf(false)
+    }
+
+    var showReplayGainDialog by remember {
+        mutableStateOf(false)
+    }
+
+    var showVolumeBoosterLevelDialog by remember {
+        mutableStateOf(false)
+    }
+
+    var showCrossfeedDialog by remember {
         mutableStateOf(false)
     }
 
@@ -265,6 +324,197 @@ fun PlayerSettings(
         )
     }
 
+    if (showReplayGainDialog) {
+        EnumDialog(
+            onDismiss = { showReplayGainDialog = false },
+            onSelect = {
+                onReplayGainModeChange(it)
+                showReplayGainDialog = false
+            },
+            title = stringResource(R.string.replay_gain),
+            current = replayGainMode,
+            values = ReplayGainMode.entries,
+            valueText = {
+                when (it) {
+                    ReplayGainMode.OFF -> stringResource(R.string.replay_gain_off)
+                    ReplayGainMode.TRACK -> stringResource(R.string.replay_gain_track)
+                    ReplayGainMode.ALBUM -> stringResource(R.string.replay_gain_album)
+                }
+            }
+        )
+    }
+
+    if (showVolumeBoosterLevelDialog) {
+        EnumDialog(
+            onDismiss = { showVolumeBoosterLevelDialog = false },
+            onSelect = {
+                onVolumeBoosterLevelChange(it)
+                showVolumeBoosterLevelDialog = false
+            },
+            title = stringResource(R.string.volume_booster_level),
+            current = volumeBoosterLevel,
+            values = VolumeBoosterLevel.entries,
+            valueText = {
+                when (it) {
+                    VolumeBoosterLevel.GENTLE -> stringResource(R.string.volume_booster_level_gentle)
+                    VolumeBoosterLevel.BALANCED -> stringResource(R.string.volume_booster_level_balanced)
+                    VolumeBoosterLevel.STRONG -> stringResource(R.string.volume_booster_level_strong)
+                }
+            }
+        )
+    }
+
+    if (showCrossfeedDialog) {
+        EnumDialog(
+            onDismiss = { showCrossfeedDialog = false },
+            onSelect = {
+                onCrossfeedModeChange(it)
+                showCrossfeedDialog = false
+            },
+            title = stringResource(R.string.crossfeed),
+            current = crossfeedMode,
+            values = CrossfeedMode.entries,
+            valueText = {
+                when (it) {
+                    CrossfeedMode.OFF -> stringResource(R.string.crossfeed_off)
+                    CrossfeedMode.LOW -> stringResource(R.string.crossfeed_low)
+                    CrossfeedMode.MEDIUM -> stringResource(R.string.crossfeed_medium)
+                    CrossfeedMode.HIGH -> stringResource(R.string.crossfeed_high)
+                }
+            }
+        )
+    }
+
+    val autoEqProfileOptions = remember(autoEqSavedProfiles) {
+        buildList {
+            add("" to "")
+            add(AutoEQManager.PROFILE_REF_FLAT to "flat")
+            autoEqSavedProfiles.forEach { profile ->
+                val ref = "${AutoEQManager.PROFILE_REF_SAVED_PREFIX}${profile.id}"
+                val meta = if (profile.source != "unknown" && profile.source.isNotBlank()) {
+                    "${profile.name} (${profile.source})"
+                } else {
+                    profile.name
+                }
+                add(ref to meta)
+            }
+            SargamSoundMode.entries.filter { it != SargamSoundMode.CUSTOM }.forEach { mode ->
+                add("${AutoEQManager.PROFILE_REF_MODE_PREFIX}${mode.name}" to mode.displayName)
+            }
+        }
+    }
+
+    if (showAutoEqModeDialog) {
+        EnumDialog(
+            onDismiss = { showAutoEqModeDialog = false },
+            onSelect = { mode ->
+                autoEqViewModel.setSelectionMode(mode)
+                showAutoEqModeDialog = false
+            },
+            title = stringResource(R.string.auto_eq_selection_mode),
+            current = autoEqState.selectionMode,
+            values = AutoEqSelectionMode.entries,
+            valueText = { mode ->
+                when (mode) {
+                    AutoEqSelectionMode.AUTOMATIC -> stringResource(R.string.auto_eq_mode_automatic)
+                    AutoEqSelectionMode.MANUAL -> stringResource(R.string.auto_eq_mode_manual)
+                }
+            }
+        )
+    }
+
+    if (showAutoEqOverrideDialog) {
+        val optionRefs = autoEqProfileOptions.map { it.first }
+        EnumDialog(
+            onDismiss = { showAutoEqOverrideDialog = false },
+            onSelect = { ref ->
+                if (ref.isBlank()) {
+                    autoEqViewModel.setManualOverride("", switchToManual = false)
+                    autoEqViewModel.setSelectionMode(AutoEqSelectionMode.AUTOMATIC)
+                } else {
+                    autoEqViewModel.setManualOverride(ref, switchToManual = true)
+                }
+                showAutoEqOverrideDialog = false
+            },
+            title = stringResource(R.string.auto_eq_manual_override),
+            current = if (optionRefs.contains(autoEqState.manualProfileId)) autoEqState.manualProfileId else "",
+            values = optionRefs,
+            valueText = { ref ->
+                when {
+                    ref.isBlank() -> stringResource(R.string.auto_eq_manual_override_none)
+                    ref == AutoEQManager.PROFILE_REF_FLAT -> stringResource(R.string.auto_eq_manual_override_flat)
+                    else -> autoEqProfileOptions.find { it.first == ref }?.second ?: ref
+                }
+            }
+        )
+    }
+
+    if (showAutoEqDeviceBindingDialog) {
+        val detectedDevice = autoEqState.detectedDevice
+        val optionRefs = autoEqProfileOptions.map { it.first }
+        val currentBinding = detectedDevice?.let { autoEqState.deviceBindings[it.deviceKey] }.orEmpty()
+        EnumDialog(
+            onDismiss = { showAutoEqDeviceBindingDialog = false },
+            onSelect = { ref ->
+                if (detectedDevice != null) {
+                    autoEqViewModel.setDeviceBinding(detectedDevice.deviceKey, ref.ifBlank { null })
+                }
+                showAutoEqDeviceBindingDialog = false
+            },
+            title = stringResource(R.string.auto_eq_device_binding),
+            current = if (optionRefs.contains(currentBinding)) currentBinding else "",
+            values = optionRefs,
+            valueText = { ref ->
+                when {
+                    ref.isBlank() -> stringResource(R.string.auto_eq_device_binding_none)
+                    ref == AutoEQManager.PROFILE_REF_FLAT -> stringResource(R.string.auto_eq_manual_override_flat)
+                    else -> autoEqProfileOptions.find { it.first == ref }?.second ?: ref
+                }
+            }
+        )
+    }
+
+    val presetOptions = remember {
+        listOf(
+            "DISABLED",
+            "SARGAM_IMMERSIVE",
+            "DEEP_BASS",
+            "CRYSTAL_VOCALS",
+            "STUDIO_SOUND",
+            "ROCK",
+            "EDM",
+            "BOLLYWOOD",
+            "PUNJABI"
+        )
+    }
+
+    if (showHeadphonePresetDialog) {
+        EnumDialog(
+            onDismiss = { showHeadphonePresetDialog = false },
+            onSelect = {
+                onAutoHeadphonePresetChange(it)
+                showHeadphonePresetDialog = false
+            },
+            title = stringResource(R.string.auto_headphone_preset),
+            current = autoHeadphonePreset,
+            values = presetOptions,
+            valueText = { key ->
+                when (key) {
+                    "DISABLED" -> stringResource(R.string.sleep_timer_off)
+                    "SARGAM_IMMERSIVE" -> stringResource(R.string.sound_mode_sargam_immersive)
+                    "DEEP_BASS" -> stringResource(R.string.sound_mode_deep_bass)
+                    "CRYSTAL_VOCALS" -> stringResource(R.string.sound_mode_crystal_vocals)
+                    "STUDIO_SOUND" -> stringResource(R.string.sound_mode_studio_sound)
+                    "ROCK" -> stringResource(R.string.sound_mode_rock)
+                    "EDM" -> stringResource(R.string.sound_mode_edm)
+                    "BOLLYWOOD" -> stringResource(R.string.sound_mode_bollywood)
+                    "PUNJABI" -> stringResource(R.string.sound_mode_punjabi)
+                    else -> key
+                }
+            }
+        )
+    }
+
     Column(
         Modifier
             .windowInsetsPadding(
@@ -286,6 +536,12 @@ fun PlayerSettings(
         Material3SettingsGroup(
             title = stringResource(R.string.player),
             items = buildList {
+                add(Material3SettingsItem(
+                    icon = painterResource(R.drawable.equalizer),
+                    title = { Text(stringResource(R.string.sargam_audio_engine)) },
+                    description = { Text(stringResource(R.string.sargam_audio_engine_desc)) },
+                    onClick = { navController.navigate("equalizer") }
+                ))
                 add(Material3SettingsItem(
                     icon = painterResource(R.drawable.graphic_eq),
                     title = { Text(stringResource(R.string.audio_quality)) },
@@ -447,48 +703,30 @@ fun PlayerSettings(
                     ))
                 }
                 add(Material3SettingsItem(
-                    icon = painterResource(R.drawable.graphic_eq),
-                    title = { Text(stringResource(R.string.audio_offload)) },
+                    icon = painterResource(R.drawable.volume_up),
+                    title = { Text(stringResource(R.string.replay_gain)) },
                     description = {
-                        Text(
-                            if (crossfadeEnabled) stringResource(R.string.audio_offload_disabled_by_crossfade)
-                            else stringResource(R.string.audio_offload_description)
-                        )
+                        val modeLabel = when (replayGainMode) {
+                            ReplayGainMode.OFF -> stringResource(R.string.replay_gain_off)
+                            ReplayGainMode.TRACK -> stringResource(R.string.replay_gain_track)
+                            ReplayGainMode.ALBUM -> stringResource(R.string.replay_gain_album)
+                        }
+                        Text("$modeLabel · ${stringResource(R.string.replay_gain_desc)}")
                     },
-                    trailingContent = {
-                        Switch(
-                            checked = if (crossfadeEnabled) false else audioOffload,
-                            onCheckedChange = onAudioOffloadChange,
-                            enabled = !crossfadeEnabled,
-                            thumbContent = {
-                                Icon(
-                                    painter = painterResource(
-                                        id = if (!crossfadeEnabled && audioOffload) R.drawable.check else R.drawable.close
-                                    ),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(SwitchDefaults.IconSize)
-                                )
-                            }
-                        )
-                    },
-                    onClick = { if (!crossfadeEnabled) onAudioOffloadChange(!audioOffload) }
+                    onClick = { showReplayGainDialog = true }
                 ))
                 add(Material3SettingsItem(
-                    icon = painterResource(R.drawable.graphic_eq),
-                    title = { Text(stringResource(R.string.varispeed)) },
-                    description = {
-                        Text(
-                            stringResource(R.string.varispeed_description)
-                        )
-                    },
+                    icon = painterResource(R.drawable.volume_up),
+                    title = { Text(stringResource(R.string.volume_booster)) },
+                    description = { Text(stringResource(R.string.volume_booster_desc)) },
                     trailingContent = {
                         Switch(
-                            checked = varispeed,
-                            onCheckedChange = onVarispeedChange,
+                            checked = smartVolumeBoosterEnabled,
+                            onCheckedChange = onSmartVolumeBoosterEnabledChange,
                             thumbContent = {
                                 Icon(
                                     painter = painterResource(
-                                        id = if (varispeed) R.drawable.check else R.drawable.close
+                                        id = if (smartVolumeBoosterEnabled) R.drawable.check else R.drawable.close
                                     ),
                                     contentDescription = null,
                                     modifier = Modifier.size(SwitchDefaults.IconSize)
@@ -496,22 +734,91 @@ fun PlayerSettings(
                             }
                         )
                     },
-                    onClick = { onVarispeedChange(!varispeed) }
+                    onClick = { onSmartVolumeBoosterEnabledChange(!smartVolumeBoosterEnabled) }
+                ))
+                if (smartVolumeBoosterEnabled) {
+                    add(Material3SettingsItem(
+                        icon = painterResource(R.drawable.graphic_eq),
+                        title = { Text(stringResource(R.string.volume_booster_level)) },
+                        description = {
+                            Text(
+                                when (volumeBoosterLevel) {
+                                    VolumeBoosterLevel.GENTLE -> stringResource(R.string.volume_booster_level_gentle)
+                                    VolumeBoosterLevel.BALANCED -> stringResource(R.string.volume_booster_level_balanced)
+                                    VolumeBoosterLevel.STRONG -> stringResource(R.string.volume_booster_level_strong)
+                                }
+                            )
+                        },
+                        onClick = { showVolumeBoosterLevelDialog = true }
+                    ))
+                }
+                add(Material3SettingsItem(
+                    icon = painterResource(R.drawable.graphic_eq),
+                    title = { Text(stringResource(R.string.crossfeed)) },
+                    description = {
+                        val modeLabel = when (crossfeedMode) {
+                            CrossfeedMode.OFF -> stringResource(R.string.crossfeed_off)
+                            CrossfeedMode.LOW -> stringResource(R.string.crossfeed_low)
+                            CrossfeedMode.MEDIUM -> stringResource(R.string.crossfeed_medium)
+                            CrossfeedMode.HIGH -> stringResource(R.string.crossfeed_high)
+                        }
+                        Text("$modeLabel · ${stringResource(R.string.crossfeed_desc)}")
+                    },
+                    onClick = { showCrossfeedDialog = true }
+                ))
+                add(Material3SettingsItem(
+                    icon = painterResource(R.drawable.equalizer),
+                    title = { Text(stringResource(R.string.direct_lossless_bypass_dsp)) },
+                    description = { Text(stringResource(R.string.direct_lossless_bypass_dsp_desc)) },
+                    trailingContent = {
+                        Switch(
+                            checked = directLosslessBypass,
+                            onCheckedChange = onDirectLosslessBypassChange,
+                            thumbContent = {
+                                Icon(
+                                    painter = painterResource(
+                                        id = if (directLosslessBypass) R.drawable.check else R.drawable.close
+                                    ),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(SwitchDefaults.IconSize)
+                                )
+                            }
+                        )
+                    },
+                    onClick = { onDirectLosslessBypassChange(!directLosslessBypass) }
+                ))
+                add(Material3SettingsItem(
+                    icon = painterResource(R.drawable.radio),
+                    title = { Text(stringResource(R.string.car_drive_mode)) },
+                    description = { Text(stringResource(R.string.car_drive_mode_desc)) },
+                    onClick = { navController.navigate("car_drive_mode") }
+                ))
+                add(Material3SettingsItem(
+                    icon = painterResource(R.drawable.bluetooth),
+                    title = { Text(stringResource(R.string.auto_headphone_preset)) },
+                    description = {
+                        Text(
+                            if (autoEqState.enabled) {
+                                stringResource(R.string.auto_headphone_preset_overridden_by_autoeq)
+                            } else {
+                                stringResource(R.string.auto_headphone_preset_desc)
+                            }
+                        )
+                    },
+                    onClick = { if (!autoEqState.enabled) showHeadphonePresetDialog = true }
                 ))
                 add(Material3SettingsItem(
                     icon = painterResource(R.drawable.speed),
-                    title = { Text(stringResource(R.string.audio_track_playback_params)) },
-                    description = {
-                        Text(stringResource(R.string.audio_track_playback_params_description))
-                    },
+                    title = { Text(stringResource(R.string.smart_prefetch)) },
+                    description = { Text(stringResource(R.string.smart_prefetch_desc)) },
                     trailingContent = {
                         Switch(
-                            checked = audioTrackPlaybackParams,
-                            onCheckedChange = onAudioTrackPlaybackParamsChange,
+                            checked = smartPrefetchEnabled,
+                            onCheckedChange = onSmartPrefetchEnabledChange,
                             thumbContent = {
                                 Icon(
                                     painter = painterResource(
-                                        id = if (audioTrackPlaybackParams) R.drawable.check else R.drawable.close
+                                        id = if (smartPrefetchEnabled) R.drawable.check else R.drawable.close
                                     ),
                                     contentDescription = null,
                                     modifier = Modifier.size(SwitchDefaults.IconSize)
@@ -519,7 +826,28 @@ fun PlayerSettings(
                             }
                         )
                     },
-                    onClick = { onAudioTrackPlaybackParamsChange(!audioTrackPlaybackParams) }
+                    onClick = { onSmartPrefetchEnabledChange(!smartPrefetchEnabled) }
+                ))
+                add(Material3SettingsItem(
+                    icon = painterResource(R.drawable.graphic_eq),
+                    title = { Text(stringResource(R.string.audio_visualizer)) },
+                    description = { Text(stringResource(R.string.audio_visualizer_desc)) },
+                    trailingContent = {
+                        Switch(
+                            checked = enableAudioVisualizer,
+                            onCheckedChange = onEnableAudioVisualizerChange,
+                            thumbContent = {
+                                Icon(
+                                    painter = painterResource(
+                                        id = if (enableAudioVisualizer) R.drawable.check else R.drawable.close
+                                    ),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(SwitchDefaults.IconSize)
+                                )
+                            }
+                        )
+                    },
+                    onClick = { onEnableAudioVisualizerChange(!enableAudioVisualizer) }
                 ))
                 // Only show Cast setting in GMS builds (not in F-Droid/FOSS)
                 if (BuildConfig.CAST_AVAILABLE) {
@@ -566,6 +894,131 @@ fun PlayerSettings(
                     },
                     onClick = { onSeekExtraSeconds(!seekExtraSeconds) }
                 ))
+            }
+        )
+
+        Spacer(modifier = Modifier.height(27.dp))
+
+        val detectedDevice = autoEqState.detectedDevice
+        val deviceIcon = when (detectedDevice?.category) {
+            AudioOutputCategory.BLUETOOTH -> painterResource(R.drawable.bluetooth)
+            AudioOutputCategory.USB, AudioOutputCategory.SPEAKER -> painterResource(R.drawable.volume_up)
+            else -> painterResource(R.drawable.graphic_eq)
+        }
+        val statusSummary = when (autoEqState.calibrationStatus) {
+            AutoEqCalibrationStatus.DISABLED -> stringResource(R.string.auto_eq_status_disabled)
+            AutoEqCalibrationStatus.CALIBRATED_VERIFIED -> stringResource(R.string.auto_eq_status_verified)
+            AutoEqCalibrationStatus.USER_IMPORTED -> stringResource(R.string.auto_eq_status_imported)
+            AutoEqCalibrationStatus.USER_DEVICE_BOUND -> stringResource(R.string.auto_eq_status_device_bound)
+            AutoEqCalibrationStatus.MANUAL_OVERRIDE -> stringResource(R.string.auto_eq_status_manual)
+            AutoEqCalibrationStatus.NO_VERIFIED_PROFILE -> stringResource(R.string.auto_eq_status_uncalibrated)
+            AutoEqCalibrationStatus.UNSUPPORTED_DEVICE -> stringResource(R.string.auto_eq_status_unsupported)
+        }
+
+        Material3SettingsGroup(
+            title = stringResource(R.string.advanced_auto_eq),
+            items = buildList {
+                add(Material3SettingsItem(
+                    icon = painterResource(R.drawable.equalizer),
+                    title = { Text(stringResource(R.string.advanced_auto_eq)) },
+                    description = { Text(stringResource(R.string.advanced_auto_eq_desc)) },
+                    trailingContent = {
+                        Switch(
+                            checked = autoEqState.enabled,
+                            onCheckedChange = { autoEqViewModel.setEnabled(it) },
+                            thumbContent = {
+                                Icon(
+                                    painter = painterResource(
+                                        id = if (autoEqState.enabled) R.drawable.check else R.drawable.close
+                                    ),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(SwitchDefaults.IconSize)
+                                )
+                            }
+                        )
+                    },
+                    onClick = { autoEqViewModel.setEnabled(!autoEqState.enabled) }
+                ))
+                add(Material3SettingsItem(
+                    icon = deviceIcon,
+                    title = { Text(stringResource(R.string.auto_eq_detected_device)) },
+                    description = {
+                        val routeLabel = if (detectedDevice != null) {
+                            "${detectedDevice.name} · ${detectedDevice.typeLabel}"
+                        } else {
+                            stringResource(R.string.auto_eq_device_refresh_hint)
+                        }
+                        Text("$routeLabel\n$statusSummary")
+                    },
+                    onClick = { autoEqViewModel.refreshDevices() }
+                ))
+                add(Material3SettingsItem(
+                    icon = painterResource(R.drawable.graphic_eq),
+                    title = { Text(stringResource(R.string.auto_eq_active_profile)) },
+                    description = {
+                        val profileLabel = autoEqState.activeProfileName?.let { name ->
+                            val src = autoEqState.activeProfileSource
+                            if (!src.isNullOrBlank()) "$name ($src)" else name
+                        } ?: stringResource(R.string.auto_eq_active_profile_none)
+                        Text("$profileLabel\n${stringResource(R.string.auto_eq_active_profile_wizard_hint)}")
+                    },
+                    onClick = { navController.navigate("eq_wizard") }
+                ))
+                if (autoEqState.enabled) {
+                    add(Material3SettingsItem(
+                        icon = painterResource(R.drawable.discover_tune),
+                        title = { Text(stringResource(R.string.auto_eq_selection_mode)) },
+                        description = {
+                            Text(
+                                when (autoEqState.selectionMode) {
+                                    AutoEqSelectionMode.AUTOMATIC -> stringResource(R.string.auto_eq_mode_automatic)
+                                    AutoEqSelectionMode.MANUAL -> stringResource(R.string.auto_eq_mode_manual)
+                                }
+                            )
+                        },
+                        onClick = { showAutoEqModeDialog = true }
+                    ))
+                    add(Material3SettingsItem(
+                        icon = painterResource(R.drawable.tune),
+                        title = { Text(stringResource(R.string.auto_eq_manual_override)) },
+                        description = {
+                            val label = when {
+                                autoEqState.manualProfileId.isBlank() -> stringResource(R.string.auto_eq_manual_override_none)
+                                autoEqState.manualProfileId == AutoEQManager.PROFILE_REF_FLAT -> stringResource(R.string.auto_eq_manual_override_flat)
+                                else -> autoEqProfileOptions.find { it.first == autoEqState.manualProfileId }?.second
+                                    ?: autoEqState.manualProfileId
+                            }
+                            Text(label)
+                        },
+                        onClick = { showAutoEqOverrideDialog = true }
+                    ))
+                    if (autoEqState.selectionMode == AutoEqSelectionMode.AUTOMATIC &&
+                        detectedDevice != null &&
+                        detectedDevice.category != AudioOutputCategory.UNAVAILABLE
+                    ) {
+                        val currentBinding = autoEqState.deviceBindings[detectedDevice.deviceKey].orEmpty()
+                        add(Material3SettingsItem(
+                            icon = deviceIcon,
+                            title = { Text(stringResource(R.string.auto_eq_device_binding)) },
+                            description = {
+                                val label = when {
+                                    currentBinding.isBlank() -> stringResource(R.string.auto_eq_device_binding_none)
+                                    currentBinding == AutoEQManager.PROFILE_REF_FLAT -> stringResource(R.string.auto_eq_manual_override_flat)
+                                    else -> autoEqProfileOptions.find { it.first == currentBinding }?.second
+                                        ?: currentBinding
+                                }
+                                Text("${detectedDevice.name}: $label")
+                            },
+                            onClick = { showAutoEqDeviceBindingDialog = true }
+                        ))
+                    }
+                    add(Material3SettingsItem(
+                        icon = painterResource(R.drawable.restore),
+                        title = { Text(stringResource(R.string.auto_eq_reset_default)) },
+                        description = { Text(stringResource(R.string.auto_eq_reset_default_desc)) },
+                        onClick = { autoEqViewModel.resetToDefault() }
+                    ))
+                }
             }
         )
 
@@ -664,21 +1117,6 @@ fun PlayerSettings(
                             description = {
                                 Text(
                                     stringResource(R.string.sleep_timer_repeat_description)
-                                )
-                            },
-                            trailingContent = {
-                                Switch(
-                                    checked = sleepTimerEnabled,
-                                    onCheckedChange = {showSleepTimerDialog = true},
-                                    thumbContent = {
-                                        Icon(
-                                            painter = painterResource(
-                                                id = if (sleepTimerEnabled) R.drawable.check else R.drawable.close
-                                            ),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(SwitchDefaults.IconSize)
-                                        )
-                                    }
                                 )
                             },
                             onClick = { showSleepTimerDialog = true }

@@ -26,6 +26,7 @@ import com.metrolist.music.utils.SearchRoutes
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.get
 import com.metrolist.music.utils.reportException
+import com.metrolist.music.utils.toUserFriendlyMessage
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,26 +43,58 @@ constructor(
     val query = SearchRoutes.decodeQuery(savedStateHandle.get<String>("query").orEmpty())
     val filter = MutableStateFlow<YouTube.SearchFilter?>(null)
     var summaryPage by mutableStateOf<SearchSummaryPage?>(null)
+    var isError by mutableStateOf(false)
+    var errorMessage by mutableStateOf<String?>(null)
+    var isLoading by mutableStateOf(true)
     val viewStateMap = mutableStateMapOf<String, ItemsPage?>()
+
+    fun retry() {
+        summaryPage = null
+        isError = false
+        errorMessage = null
+        isLoading = true
+        val currentFilter = filter.value
+        viewStateMap.clear()
+        viewModelScope.launch {
+            if (currentFilter == null) {
+                loadSummaryPage()
+            } else {
+                filter.value = currentFilter
+            }
+        }
+    }
 
     private suspend fun loadSummaryPage() {
         if (summaryPage == null) {
-                    YouTube
-                        .searchSummary(query)
-                        .onSuccess { page ->
-                            val resolvedSummaries = page.summaries.map { summary ->
-                                summary.copy(items = YouTube.resolveArtistIds(summary.items))
-                            }
-                            val resolvedPage = page.copy(summaries = resolvedSummaries)
-                            val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-                            val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
-                            val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
-                            summaryPage =
-                                resolvedPage.filterExplicit(hideExplicit)
-                                  .filterVideoSongs(hideVideoSongs)
-                                  .filterYoutubeShorts(hideYoutubeShorts)
+            if (query.isBlank()) {
+                summaryPage = SearchSummaryPage(emptyList())
+                isLoading = false
+                return
+            }
+            isLoading = true
+            isError = false
+            errorMessage = null
+            YouTube
+                .searchSummary(query)
+                .onSuccess { page ->
+                    val resolvedSummaries = page.summaries.map { summary ->
+                        summary.copy(items = YouTube.resolveArtistIds(summary.items))
+                    }
+                    val resolvedPage = page.copy(summaries = resolvedSummaries)
+                    val hideExplicit = context.dataStore.get(HideExplicitKey, false)
+                    val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
+                    val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
+                    summaryPage =
+                        resolvedPage.filterExplicit(hideExplicit)
+                            .filterVideoSongs(hideVideoSongs)
+                            .filterYoutubeShorts(hideYoutubeShorts)
+                    isLoading = false
                 }.onFailure {
                     reportException(it)
+                    isError = true
+                    errorMessage = it.toUserFriendlyMessage(context)
+                    isLoading = false
+                    summaryPage = null
                 }
         }
     }

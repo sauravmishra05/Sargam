@@ -146,7 +146,7 @@ html, body {
   font-weight: 600;
   font-size: 0.95rem;
   cursor: pointer;
-  transition: all var(--transition-fast);
+  transition: all var(--transition-fast), transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
   text-decoration: none;
 }
 
@@ -154,17 +154,24 @@ html, body {
   width: 22px;
   height: 22px;
   fill: currentColor;
+  transition: transform 0.2s ease;
 }
 
-.nav-item:hover, .nav-item.active {
+.nav-item:hover {
   color: var(--text-main);
   background-color: rgba(255, 255, 255, 0.06);
+  transform: translateX(6px);
+}
+
+.nav-item:hover svg {
+  transform: scale(1.15) rotate(-5deg);
 }
 
 .nav-item.active {
   background: var(--primary-gradient);
   color: #ffffff;
   box-shadow: 0 4px 20px rgba(139, 92, 246, 0.35);
+  transform: translateX(4px);
 }
 
 .apk-card {
@@ -495,15 +502,16 @@ html, body {
   gap: 12px;
   cursor: pointer;
   position: relative;
-  transition: transform var(--transition-fast), background-color var(--transition-fast), border-color var(--transition-fast);
+  transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), background-color var(--transition-fast), border-color var(--transition-fast), box-shadow 0.3s ease;
   width: 100%;
   box-sizing: border-box;
 }
 
 .music-card:hover {
   background-color: var(--bg-card-hover);
-  border-color: rgba(139, 92, 246, 0.3);
-  transform: translateY(-4px);
+  border-color: rgba(139, 92, 246, 0.4);
+  transform: translateY(-8px) scale(1.02);
+  box-shadow: 0 12px 24px rgba(0, 0, 0, 0.4), 0 0 20px rgba(139, 92, 246, 0.15);
 }
 
 .card-img-wrapper {
@@ -519,11 +527,11 @@ html, body {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  transition: transform 0.3s ease;
+  transition: transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 .music-card:hover .card-img-wrapper img {
-  transform: scale(1.05);
+  transform: scale(1.1);
 }
 
 .card-play-btn {
@@ -539,13 +547,18 @@ html, body {
   justify-content: center;
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
   opacity: 0;
-  transform: translateY(10px);
-  transition: all var(--transition-fast);
+  transform: translateY(20px) scale(0.8);
+  transition: all 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 .music-card:hover .card-play-btn {
   opacity: 1;
-  transform: translateY(0);
+  transform: translateY(0) scale(1);
+}
+
+.card-play-btn:hover {
+  transform: translateY(0) scale(1.15) !important;
+  box-shadow: 0 10px 25px rgba(139, 92, 246, 0.7);
 }
 
 .card-play-btn svg {
@@ -590,13 +603,14 @@ html, body {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  transition: transform var(--transition-fast);
+  transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.3s ease;
   width: 100%;
   box-sizing: border-box;
 }
 
 .category-card:hover {
-  transform: scale(1.03);
+  transform: translateY(-6px) scale(1.03);
+  box-shadow: 0 12px 24px rgba(0, 0, 0, 0.3);
 }
 
 .category-title {
@@ -613,6 +627,12 @@ html, body {
   bottom: -6px;
   transform: rotate(15deg);
   opacity: 0.85;
+  transition: transform 0.4s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.3s ease;
+}
+
+.category-card:hover .category-icon {
+  transform: rotate(0deg) scale(1.2);
+  opacity: 1;
 }
 
 /* Songs List Table */
@@ -630,18 +650,42 @@ html, body {
   padding: 10px 16px;
   border-radius: var(--radius-md);
   cursor: pointer;
-  transition: background-color var(--transition-fast);
+  transition: background-color var(--transition-fast), transform 0.2s ease, box-shadow 0.2s ease;
   width: 100%;
   box-sizing: border-box;
+  position: relative;
 }
 
 .song-row:hover {
-  background-color: rgba(255, 255, 255, 0.06);
+  background-color: rgba(255, 255, 255, 0.08);
+  transform: translateX(4px);
+  box-shadow: -4px 0 0 var(--primary);
 }
 
 .song-row.playing {
   background-color: rgba(139, 92, 246, 0.15);
   color: var(--primary);
+}
+
+/* Music Equalizer Animation for Playing Row */
+.song-row.playing .song-index {
+  display: none;
+}
+.song-row.playing::before {
+  content: '';
+  display: block;
+  width: 16px;
+  height: 16px;
+  background: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="%238b5cf6"><path d="M12 2c5.52 0 10 4.48 10 10s-4.48 10-10 10S2 17.52 2 12 6.48 2 12 2zm-1 14h2V8h-2v8zm-4-3h2v-2H7v2zm8 0h2v-2h-2v2z"/></svg>') no-repeat center center;
+  position: absolute;
+  left: 14px;
+  animation: pulse-music 1.5s infinite;
+}
+
+@keyframes pulse-music {
+  0% { transform: scale(0.9); opacity: 0.7; }
+  50% { transform: scale(1.1); opacity: 1; }
+  100% { transform: scale(0.9); opacity: 0.7; }
 }
 
 .song-index {
@@ -804,15 +848,17 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: color var(--transition-fast), transform var(--transition-fast);
+  transition: color var(--transition-fast), transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 .btn-icon:hover {
   color: var(--text-main);
+  transform: scale(1.15);
 }
 
 .btn-icon.active {
   color: var(--primary);
+  text-shadow: 0 0 10px rgba(139, 92, 246, 0.5);
 }
 
 .btn-play-pause {
@@ -822,12 +868,13 @@ html, body {
   background: var(--primary-gradient);
   color: #ffffff;
   box-shadow: 0 4px 16px rgba(139, 92, 246, 0.4);
-  transition: transform var(--transition-fast);
+  transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.3s ease;
   flex-shrink: 0;
 }
 
 .btn-play-pause:hover {
-  transform: scale(1.08);
+  transform: scale(1.12);
+  box-shadow: 0 6px 20px rgba(139, 92, 246, 0.6);
 }
 
 /* Progress bar */

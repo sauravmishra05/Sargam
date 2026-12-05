@@ -357,6 +357,41 @@ fun PlayerMenu(
                         NewAction(
                             icon = {
                                 Icon(
+                                    painter = painterResource(R.drawable.share),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(32.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            },
+                            text = stringResource(R.string.share_lyrics_card),
+                            onClick = {
+                                com.metrolist.music.ui.component.LyricsShareCardGenerator.generateAndShareLyricCard(
+                                    context = context,
+                                    songTitle = mediaMetadata.title,
+                                    artistName = mediaMetadata.artists.joinToString { it.name },
+                                    lyricText = mediaMetadata.title
+                                )
+                                onDismiss()
+                            },
+                        ),
+                        NewAction(
+                            icon = {
+                                Icon(
+                                    painter = painterResource(R.drawable.radio),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(32.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            },
+                            text = stringResource(R.string.car_drive_mode),
+                            onClick = {
+                                navController.navigate("car_drive_mode")
+                                onDismiss()
+                            },
+                        ),
+                        NewAction(
+                            icon = {
+                                Icon(
                                     painter = painterResource(R.drawable.link),
                                     contentDescription = null,
                                     modifier = Modifier.size(32.dp),

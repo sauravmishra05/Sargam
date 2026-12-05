@@ -133,7 +133,10 @@ object AppModule {
     @Singleton
     @ApplicationScope
     fun provideApplicationScope(): CoroutineScope {
-        return CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val exceptionHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, throwable ->
+            timber.log.Timber.tag("ApplicationScope").e(throwable, "Unhandled exception in application scope")
+        }
+        return CoroutineScope(SupervisorJob() + kotlinx.coroutines.Dispatchers.Default + exceptionHandler)
     }
 
     @Singleton

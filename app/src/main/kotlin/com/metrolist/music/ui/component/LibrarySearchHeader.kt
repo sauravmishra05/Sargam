@@ -5,6 +5,7 @@
 
 package com.metrolist.music.ui.component
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,7 +29,13 @@ import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.unit.dp
 import com.metrolist.music.R
+import com.metrolist.music.ui.theme.SargamEmeraldAccent
+import com.metrolist.music.ui.theme.liquidGlassCard
+import com.metrolist.music.ui.theme.pressScaleEffect
 
 @Composable
 fun LibrarySearchHeader(
@@ -51,7 +58,15 @@ fun LibrarySearchHeader(
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (isSearchActive) {
+                    Modifier
+                        .liquidGlassCard(shape = RoundedCornerShape(28.dp), elevation = 4.dp)
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                } else Modifier
+            ),
     ) {
         if (isSearchActive) {
             TextField(
@@ -73,6 +88,7 @@ fun LibrarySearchHeader(
                     focusedIndicatorColor = Color.Transparent,
                     unfocusedIndicatorColor = Color.Transparent,
                     disabledIndicatorColor = Color.Transparent,
+                    cursorColor = SargamEmeraldAccent,
                 ),
                 modifier =
                     Modifier
@@ -80,10 +96,19 @@ fun LibrarySearchHeader(
                         .focusRequester(focusRequester),
             )
 
-            IconButton(onClick = onBack) {
+            val closeInteractionSource = remember { MutableInteractionSource() }
+            IconButton(
+                onClick = onBack,
+                interactionSource = closeInteractionSource,
+                modifier = Modifier.pressScaleEffect(
+                    targetScale = 0.92f,
+                    interactionSource = closeInteractionSource,
+                ),
+            ) {
                 Icon(
                     painter = painterResource(R.drawable.close),
                     contentDescription = stringResource(R.string.close),
+                    tint = SargamEmeraldAccent,
                 )
             }
         } else {

@@ -127,7 +127,7 @@ fun ArtistSongsScreen(
 
             itemsIndexed(
                 items = songs,
-                key = { index, item -> "${item.id}_$index" },
+                key = { _, item -> item.id },
             ) { index, song ->
                 SongListItem(
                     song = song,

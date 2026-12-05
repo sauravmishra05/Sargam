@@ -121,7 +121,7 @@ internal object ShazamSignatureGenerator {
 
         private fun doPeakSpreadingAndRecognition() {
             doPeakSpreading()
-            if (spreadNumWritten >= 47) {
+            if (spreadNumWritten >= 92) {
                 doPeakRecognition()
             }
         }
@@ -136,19 +136,15 @@ internal object ShazamSignatureGenerator {
                 spread[pos] = maxOf(spread[pos], spread[pos + 1], spread[pos + 2])
             }
 
-            // Time spreading: propagate max to/from older spread entries at offsets -1, -3, -6
-            // Only older entries are updated; the new entry keeps only frequency spreading (matches C++).
+            // Time spreading: propagate max to older spread entries at offsets -1, -3, -6
             for (pos in 0 until FFT_OUTPUT_SIZE) {
-                var maxVal = spread[pos]
+                val curVal = spread[pos]
                 for (offset in intArrayOf(-1, -3, -6)) {
                     val idx = ((spreadPos + offset) % RING_BUF_SIZE + RING_BUF_SIZE) % RING_BUF_SIZE
-                    val oldVal = spreadFfts[idx][pos]
-                    if (oldVal > maxVal) maxVal = oldVal
-                    spreadFfts[idx][pos] = maxVal
+                    if (spreadFfts[idx][pos] < curVal) {
+                        spreadFfts[idx][pos] = curVal
+                    }
                 }
-                // Note: spread[pos] is intentionally NOT updated here.
-                // The new entry stored in spreadFfts should only have frequency spreading applied,
-                // not time spreading. This matches the original C++ vibra implementation.
             }
 
             spread.copyInto(spreadFfts[spreadPos])
@@ -160,7 +156,7 @@ internal object ShazamSignatureGenerator {
             val fftMinus46 = fftOutputs[(fftPos - 46 + RING_BUF_SIZE * 2) % RING_BUF_SIZE]
             val spreadMinus49 = spreadFfts[(spreadPos - 49 + RING_BUF_SIZE * 2) % RING_BUF_SIZE]
 
-            val otherOffsets = intArrayOf(-53, -45, 165, 172, 179, 186, 193, 200, 214, 221, 228, 235, 242, 249)
+            val otherOffsets = intArrayOf(-53, -45, -91, -84, -77, -70, -63, -56, -42, -35, -28, -21, -14, -7)
 
             for (binPos in 10 until FFT_OUTPUT_SIZE - 8) {
                 val fftVal = fftMinus46[binPos]

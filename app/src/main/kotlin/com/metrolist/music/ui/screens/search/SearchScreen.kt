@@ -5,6 +5,7 @@
 
 package com.metrolist.music.ui.screens.search
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.asPaddingValues
@@ -40,6 +41,13 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import android.app.Activity
+import android.content.Intent
+import android.speech.RecognizerIntent
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
@@ -47,7 +55,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.metrolist.music.ui.theme.SargamEmeraldAccent
+import com.metrolist.music.ui.theme.liquidGlassCard
+import com.metrolist.music.ui.theme.pressScaleEffect
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.SavedStateHandle
@@ -77,6 +90,7 @@ fun SearchScreen(
     pureBlack: Boolean,
     savedStateHandle: SavedStateHandle,
 ) {
+    val context = LocalContext.current
     val navController = LocalNavController.current
     val database = LocalDatabase.current
     val coroutineScope = rememberCoroutineScope()
@@ -172,6 +186,18 @@ fun SearchScreen(
         }
     }
 
+    val speechLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spokenText = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+            if (!spokenText.isNullOrBlank()) {
+                query = TextFieldValue(spokenText)
+                handleSearch(spokenText)
+            }
+        }
+    }
+
     val onSearch: (String) -> Unit = { searchQuery -> handleSearch(searchQuery) }
 
     val onSearchFromSuggestion: (String) -> Unit = { searchQuery -> handleSearch(searchQuery) }
@@ -181,7 +207,11 @@ fun SearchScreen(
             TopAppBar(
                 title = {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = 12.dp)
+                            .liquidGlassCard(shape = RoundedCornerShape(28.dp), elevation = 4.dp)
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         BasicTextField(
@@ -227,9 +257,41 @@ fun SearchScreen(
                                 ),
                         )
 
-                        Row {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            val voiceInteractionSource = remember { MutableInteractionSource() }
+                            IconButton(
+                                onClick = {
+                                    try {
+                                        val speechIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                        }
+                                        speechLauncher.launch(speechIntent)
+                                    } catch (_: Exception) {
+                                        Toast.makeText(context, "Voice search unavailable", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                interactionSource = voiceInteractionSource,
+                                modifier = Modifier.pressScaleEffect(
+                                    targetScale = 0.92f,
+                                    interactionSource = voiceInteractionSource,
+                                )
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.mic),
+                                    contentDescription = "Voice Search",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
                             if (query.text.isNotEmpty()) {
-                                IconButton(onClick = { query = TextFieldValue("") }) {
+                                val clearInteractionSource = remember { MutableInteractionSource() }
+                                IconButton(
+                                    onClick = { query = TextFieldValue("") },
+                                    interactionSource = clearInteractionSource,
+                                    modifier = Modifier.pressScaleEffect(
+                                        targetScale = 0.92f,
+                                        interactionSource = clearInteractionSource,
+                                    )
+                                ) {
                                     Icon(
                                         painter = painterResource(R.drawable.close),
                                         contentDescription = null,
@@ -237,6 +299,7 @@ fun SearchScreen(
                                     )
                                 }
                             }
+                            val sourceInteractionSource = remember { MutableInteractionSource() }
                             IconButton(
                                 onClick = {
                                     searchSource =
@@ -246,6 +309,11 @@ fun SearchScreen(
                                             SearchSource.ONLINE
                                         }
                                 },
+                                interactionSource = sourceInteractionSource,
+                                modifier = Modifier.pressScaleEffect(
+                                    targetScale = 0.92f,
+                                    interactionSource = sourceInteractionSource,
+                                )
                             ) {
                                 Icon(
                                     painter =
@@ -256,14 +324,22 @@ fun SearchScreen(
                                             },
                                         ),
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    tint = SargamEmeraldAccent,
                                 )
                             }
                         }
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = { navController.navigateUp() }) {
+                    val backInteractionSource = remember { MutableInteractionSource() }
+                    IconButton(
+                        onClick = { navController.navigateUp() },
+                        interactionSource = backInteractionSource,
+                        modifier = Modifier.pressScaleEffect(
+                            targetScale = 0.92f,
+                            interactionSource = backInteractionSource,
+                        )
+                    ) {
                         Icon(
                             painter = painterResource(R.drawable.arrow_back),
                             contentDescription = stringResource(R.string.dismiss),

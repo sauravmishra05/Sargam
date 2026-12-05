@@ -1,6 +1,7 @@
 # Built application files
 *.apk
 !downloads/app-foss-debug.apk
+!app/src/test/resources/com/metrolist/music/utils/updater-identity-fixture.apk
 *.aar
 *.ap_
 *.aab

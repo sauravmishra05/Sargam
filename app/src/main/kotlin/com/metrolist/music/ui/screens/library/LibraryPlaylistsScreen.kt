@@ -75,7 +75,10 @@ import com.metrolist.music.constants.ShowUploadedPlaylistKey
 import com.metrolist.music.constants.YtmSyncKey
 import com.metrolist.music.db.entities.Playlist
 import com.metrolist.music.db.entities.PlaylistEntity
+import com.metrolist.music.ui.component.AiPlaylistDialog
 import com.metrolist.music.ui.component.CreatePlaylistDialog
+import com.metrolist.music.ui.component.MixPlaylistsDialog
+import com.metrolist.music.ui.theme.SargamEmeraldAccent
 import com.metrolist.music.ui.component.LibrarySearchEmptyPlaceholder
 import com.metrolist.music.ui.component.LibrarySearchHeader
 import com.metrolist.music.ui.component.LibraryPlaylistGridItem
@@ -315,6 +318,8 @@ fun LibraryPlaylistsScreen(
     }
 
     var showCreatePlaylistDialog by rememberSaveable { mutableStateOf(false) }
+    var showMixPlaylistsDialog by rememberSaveable { mutableStateOf(false) }
+    var showAiPlaylistDialog by rememberSaveable { mutableStateOf(false) }
 
     if (showCreatePlaylistDialog) {
         CreatePlaylistDialog(
@@ -323,6 +328,26 @@ fun LibraryPlaylistsScreen(
             allowSyncing = allowSyncing,
             onPlaylistCreated = { playlistId ->
                 showCreatePlaylistDialog = false
+                navController.navigate("local_playlist/$playlistId")
+            }
+        )
+    }
+
+    if (showMixPlaylistsDialog) {
+        MixPlaylistsDialog(
+            onDismiss = { showMixPlaylistsDialog = false },
+            onPlaylistCreated = { playlistId ->
+                showMixPlaylistsDialog = false
+                navController.navigate("local_playlist/$playlistId")
+            }
+        )
+    }
+
+    if (showAiPlaylistDialog) {
+        AiPlaylistDialog(
+            onDismiss = { showAiPlaylistDialog = false },
+            onPlaylistCreated = { playlistId ->
+                showAiPlaylistDialog = false
                 navController.navigate("local_playlist/$playlistId")
             }
         )
@@ -368,8 +393,30 @@ fun LibraryPlaylistsScreen(
             )
 
             IconButton(
+                onClick = { showAiPlaylistDialog = true },
+                modifier = Modifier.padding(start = 4.dp).size(40.dp),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.radio),
+                    contentDescription = "Create AI Playlist",
+                    tint = SargamEmeraldAccent,
+                )
+            }
+
+            IconButton(
+                onClick = { showMixPlaylistsDialog = true },
+                modifier = Modifier.padding(start = 4.dp).size(40.dp),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.queue_music),
+                    contentDescription = "Mix Your Playlists",
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+
+            IconButton(
                 onClick = { isSearchActive = true },
-                modifier = Modifier.padding(start = 8.dp).size(40.dp),
+                modifier = Modifier.padding(start = 4.dp).size(40.dp),
             ) {
                 Icon(
                     painter = painterResource(R.drawable.search),

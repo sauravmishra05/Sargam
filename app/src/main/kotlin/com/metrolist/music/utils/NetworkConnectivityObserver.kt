@@ -11,6 +11,9 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 
 /**
@@ -24,17 +27,26 @@ class NetworkConnectivityObserver(context: Context) {
     private val _networkStatus = Channel<Boolean>(Channel.CONFLATED)
     val networkStatus = _networkStatus.receiveAsFlow()
 
+    private val _isNetworkConnected = MutableStateFlow(isCurrentlyConnected())
+    val isNetworkConnected: StateFlow<Boolean> = _isNetworkConnected.asStateFlow()
+
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            _networkStatus.trySend(isCurrentlyConnected())
+            val connected = isCurrentlyConnected()
+            _networkStatus.trySend(connected)
+            _isNetworkConnected.value = connected
         }
 
         override fun onLost(network: Network) {
-            _networkStatus.trySend(isCurrentlyConnected())
+            val connected = isCurrentlyConnected()
+            _networkStatus.trySend(connected)
+            _isNetworkConnected.value = connected
         }
 
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-            _networkStatus.trySend(isCurrentlyConnected())
+            val connected = isCurrentlyConnected()
+            _networkStatus.trySend(connected)
+            _isNetworkConnected.value = connected
         }
     }
 

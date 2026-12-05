@@ -395,6 +395,10 @@
     <string name="audio_offload">Enable audio offload</string>
     <string name="audio_offload_description">Uses the hardware audio offload path for playback. Disabling this may increase battery usage, but can help if you experience issues with playback or audio post-processing</string>
     <string name="audio_offload_disabled_by_crossfade">Disabled because crossfade is active</string>
+    <string name="audio_offload_disabled_by_eq">Disabled because Equalizer is active</string>
+    <string name="audio_offload_disabled_by_normalization">Disabled because Audio Normalization is active</string>
+    <string name="audio_offload_disabled_by_skip_silence">Disabled because Skip Silence is active</string>
+    <string name="audio_offload_disabled_by_speed_pitch">Disabled while playback speed or pitch is adjusted</string>
 
     <!-- Varispeed -->
     <string name="speed">Playback Speed</string>
@@ -932,6 +936,9 @@
     <string name="restore_database_incompatible">Cannot restore backup: database version incompatible. Your current data has been preserved.</string>
     <string name="checking_previous_account">Checking for previous account…</string>
     <string name="no_account_found">No account found</string>
+    <string name="backup_safe_description">Saves your library and settings (excludes logins, API keys, and proxy credentials)</string>
+    <string name="restore_credentials_skipped">This backup contains saved logins, API keys, or proxy credentials. For your security, those credentials will not be restored; any credentials currently signed in on this device will be kept.</string>
+    <string name="restore_credentials_preserved">Your current logins, API keys, and proxy credentials on this device will remain untouched.</string>
 
     <!-- Cache settings -->
 
@@ -1109,9 +1116,15 @@
 
     <!-- Volume Booster & Visualizer -->
     <string name="volume_booster">Smart Volume Booster</string>
-    <string name="volume_booster_desc">Safely boost audio gain with automatic anti-clipping dynamics control</string>
+    <string name="volume_booster_desc">Safely boost quiet tracks with automatic anti-clipping dynamics control</string>
+    <string name="volume_booster_level">Boost level</string>
+    <string name="volume_booster_level_gentle">Gentle (+4 dB)</string>
+    <string name="volume_booster_level_balanced">Balanced (+8 dB)</string>
+    <string name="volume_booster_level_strong">Strong (+12 dB)</string>
+    <string name="audio_offload_disabled_by_booster">Disabled because Smart Volume Booster is active</string>
     <string name="audio_visualizer">Live Spectrum Visualizer</string>
     <string name="audio_visualizer_desc">Show real-time frequency visualizer bars on player screen</string>
+    <string name="visualizer_enable_permission">Tap to enable live audio visualizer</string>
     <string name="lyrics_translation">Lyrics Translation &amp; Transliteration</string>
     <string name="lyrics_translation_desc">Show translated &amp; transliterated lines for song lyrics</string>
     <string name="mood_radio_workout">Workout Energy 🏋️‍♂️</string>
@@ -1128,6 +1141,53 @@
     <string name="auto_eq_headphone">AutoEQ Headphone Profile</string>
     <string name="auto_eq_headphone_desc">Select from 4,000+ headphone models for acoustic target tuning</string>
     <string name="search_headphone_model">Search Headphone Model (e.g. Sony, Boat, AirPods, JBL)</string>
+    <string name="advanced_auto_eq">Advanced AutoEQ</string>
+    <string name="advanced_auto_eq_desc">Automatically apply verified EQ profiles for supported connected audio devices</string>
+    <string name="auto_eq_detected_device">Detected audio device</string>
+    <string name="auto_eq_device_refresh_hint">Tap to refresh connected audio output routes</string>
+    <string name="auto_eq_active_profile">Active EQ profile</string>
+    <string name="auto_eq_active_profile_none">None (manual Equalizer preserved)</string>
+    <string name="auto_eq_active_profile_wizard_hint">Tap to download calibrated profiles in AutoEQ Wizard</string>
+    <string name="auto_eq_selection_mode">Selection mode</string>
+    <string name="auto_eq_mode_automatic">Automatic</string>
+    <string name="auto_eq_mode_manual">Manual</string>
+    <string name="auto_eq_manual_override">Manual override</string>
+    <string name="auto_eq_manual_override_none">Automatic (no override)</string>
+    <string name="auto_eq_manual_override_flat">Bypass / Flat (0 dB)</string>
+    <string name="auto_eq_device_binding">Profile for current device</string>
+    <string name="auto_eq_device_binding_none">Auto-match saved profiles</string>
+    <string name="auto_eq_reset_default">Reset AutoEQ to default</string>
+    <string name="auto_eq_reset_default_desc">Clear manual overrides and per-device assignments</string>
+    <string name="auto_eq_status_disabled">AutoEQ is off</string>
+    <string name="auto_eq_status_verified">Verified AutoEQ calibration</string>
+    <string name="auto_eq_status_imported">User imported EQ profile</string>
+    <string name="auto_eq_status_device_bound">Assigned to this device</string>
+    <string name="auto_eq_status_manual">Manual override active</string>
+    <string name="auto_eq_status_uncalibrated">No verified profile — manual EQ preserved</string>
+    <string name="auto_eq_status_unsupported">Uncalibrated route — no EQ applied</string>
+    <string name="auto_headphone_preset_overridden_by_autoeq">Managed by Advanced AutoEQ while enabled</string>
+    <string name="audio_offload_disabled_by_autoeq">Disabled because Advanced AutoEQ is active</string>
+
+    <!-- Headphone Crossfeed -->
+    <string name="crossfeed">Headphone Crossfeed</string>
+    <string name="crossfeed_desc">Blend subtle delayed low-frequency L/R cross-talk for natural speaker-like headphone imaging</string>
+    <string name="crossfeed_off">Off</string>
+    <string name="crossfeed_low">Low</string>
+    <string name="crossfeed_medium">Medium</string>
+    <string name="crossfeed_high">High</string>
+    <string name="audio_offload_disabled_by_crossfeed">Disabled because Headphone Crossfeed is active</string>
+
+    <!-- ReplayGain -->
+    <string name="replay_gain">ReplayGain</string>
+    <string name="replay_gain_desc">Normalize loudness using embedded ReplayGain track or album metadata with peak protection</string>
+    <string name="replay_gain_off">Off</string>
+    <string name="replay_gain_track">Track gain</string>
+    <string name="replay_gain_album">Album gain</string>
+    <string name="audio_offload_disabled_by_replay_gain">Disabled because ReplayGain is active</string>
+
+    <!-- Direct Lossless DSP Bypass -->
+    <string name="direct_lossless_bypass_dsp">Direct Lossless DSP Bypass</string>
+    <string name="direct_lossless_bypass_dsp_desc">Bypass app EQ, AutoEQ, Crossfeed, Volume Booster, ReplayGain, normalization, and Skip Silence without altering saved settings</string>
 
     <!-- Laptop / Desktop Shortcuts & Controls -->
     <string name="media_controls">Media Controls</string>

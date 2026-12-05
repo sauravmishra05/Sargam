@@ -17,10 +17,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.metrolist.music.R
+import com.metrolist.music.utils.Updater
 
 @Composable
 fun ReleaseNotesCard() {
+    val releaseInfo = Updater.getCachedLatestRelease() ?: return
+
     Card(
         modifier = Modifier
             .padding(horizontal = 16.dp)
@@ -34,12 +39,12 @@ fun ReleaseNotesCard() {
             modifier = Modifier.padding(16.dp)
         ) {
             Text(
-                text = "About Sargam",
+                text = stringResource(R.string.release_notes),
                 style = MaterialTheme.typography.titleLarge
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Sargam is a modern music app designed for music discovery and playback. Search for songs, explore music, manage playlists, and enjoy a clean and smooth listening experience.\n\nSargam is built to provide a simple, fast, and enjoyable music experience with useful playback and music-management features.",
+                text = releaseInfo.description,
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(vertical = 2.dp)
             )

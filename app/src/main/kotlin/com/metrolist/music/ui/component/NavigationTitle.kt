@@ -34,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.metrolist.music.R
+import com.metrolist.music.ui.theme.SargamEmeraldAccent
 
 @Composable
 fun NavigationTitle(
@@ -73,7 +74,7 @@ fun NavigationTitle(
                 text = title,
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
+                color = SargamEmeraldAccent,
                 overflow = TextOverflow.Ellipsis,
                 maxLines = 1,
             )

@@ -34,11 +34,29 @@ class CoilBitmapLoader(
     private fun createFallbackBitmap(): Bitmap = createBitmap(64, 64)
 
     private fun Bitmap.createIndependentCopy(): Bitmap {
-        if (isRecycled) return createFallbackBitmap()
+        if (isRecycled || width <= 0 || height <= 0) return createFallbackBitmap()
         return try {
-            val copy = createBitmap(width, height)
+            val maxDimension = 512
+            val targetWidth: Int
+            val targetHeight: Int
+            if (width > maxDimension || height > maxDimension) {
+                val ratio = width.toFloat() / height.toFloat()
+                if (ratio > 1f) {
+                    targetWidth = maxDimension
+                    targetHeight = (maxDimension / ratio).toInt().coerceAtLeast(1)
+                } else {
+                    targetHeight = maxDimension
+                    targetWidth = (maxDimension * ratio).toInt().coerceAtLeast(1)
+                }
+            } else {
+                targetWidth = width
+                targetHeight = height
+            }
+            val copy = createBitmap(targetWidth, targetHeight)
             val canvas = android.graphics.Canvas(copy)
-            canvas.drawBitmap(this, 0f, 0f, null)
+            val srcRect = android.graphics.Rect(0, 0, width, height)
+            val dstRect = android.graphics.Rect(0, 0, targetWidth, targetHeight)
+            canvas.drawBitmap(this, srcRect, dstRect, null)
             copy
         } catch (e: Exception) {
             Timber.tag("CoilBitmapLoader").w(e, "Failed to create independent copy")
@@ -50,7 +68,11 @@ class CoilBitmapLoader(
         scope.future(Dispatchers.IO) {
             try {
                 val bitmap = BitmapFactory.decodeByteArray(data, 0, data.size)
-                bitmap?.createIndependentCopy() ?: createFallbackBitmap()
+                val copy = bitmap?.createIndependentCopy() ?: createFallbackBitmap()
+                if (bitmap != null && bitmap != copy && !bitmap.isRecycled) {
+                    bitmap.recycle()
+                }
+                copy
             } catch (e: Exception) {
                 Timber.tag("CoilBitmapLoader").w(e, "Failed to decode bitmap data")
                 createFallbackBitmap()
@@ -64,6 +86,7 @@ class CoilBitmapLoader(
                     ImageRequest
                         .Builder(context)
                         .data(uri)
+                        .size(512, 512)
                         .allowHardware(false)
                         .build()
 
@@ -75,6 +98,9 @@ class CoilBitmapLoader(
                     is SuccessResult -> {
                         try {
                             val bitmap = result.image.toBitmap()
+                            // Do not recycle `bitmap`: Coil 3's Image.toBitmap() returns the
+                            // underlying BitmapImage.bitmap directly when size/config match,
+                            // which remains owned by Coil's MemoryCache and Compose painters.
                             bitmap.createIndependentCopy()
                         } catch (e: Exception) {
                             Timber.tag("CoilBitmapLoader").w(e, "Failed to convert image to bitmap")

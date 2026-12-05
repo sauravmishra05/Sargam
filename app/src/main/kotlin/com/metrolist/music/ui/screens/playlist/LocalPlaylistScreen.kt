@@ -95,6 +95,7 @@ import androidx.compose.ui.util.fastForEachReversed
 import androidx.compose.ui.util.fastSumBy
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
+import com.metrolist.music.BuildConfig
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.exoplayer.offline.Download
@@ -917,7 +918,7 @@ fun LocalPlaylistHeader(
     val (darkMode, _) =
         rememberEnumPreference(
             DarkModeKey,
-            defaultValue = DarkMode.AUTO,
+            defaultValue = DarkMode.ON,
         )
 
     val cropColor = MaterialTheme.colorScheme
@@ -929,7 +930,7 @@ fun LocalPlaylistHeader(
         ) { uri ->
             uri?.let { sourceUri ->
                 val destFile = java.io.File(context.cacheDir, "playlist_cover_crop_${System.currentTimeMillis()}.jpg")
-                val destUri = FileProvider.getUriForFile(context, "${context.packageName}.FileProvider", destFile)
+                val destUri = FileProvider.getUriForFile(context, "${BuildConfig.APPLICATION_ID}.provider", destFile)
                 pendingCropDestUri = destUri
 
                 val options =

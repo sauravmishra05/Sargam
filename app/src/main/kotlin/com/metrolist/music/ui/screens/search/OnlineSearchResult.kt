@@ -9,6 +9,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -19,7 +20,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyItemScope
@@ -29,6 +32,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,6 +40,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -98,6 +104,9 @@ import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.playback.queues.YouTubeQueue
 import com.metrolist.music.ui.component.ChipsRow
+import com.metrolist.music.ui.theme.SargamEmeraldAccent
+import com.metrolist.music.ui.theme.liquidGlassCard
+import com.metrolist.music.ui.theme.pressScaleEffect
 import com.metrolist.music.ui.component.EmptyPlaceholder
 import com.metrolist.music.ui.component.HideOnScrollFAB
 import com.metrolist.music.ui.component.LocalMenuState
@@ -420,25 +429,16 @@ fun OnlineSearchResult(
             shape = RoundedCornerShape(28.dp),
             colors =
                 OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor =
-                        if (pureBlack) {
-                            MaterialTheme.colorScheme.surface
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        },
-                    unfocusedContainerColor =
-                        if (pureBlack) {
-                            MaterialTheme.colorScheme.surface
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        },
-                    focusedBorderColor = Color.Transparent,
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                    focusedBorderColor = SargamEmeraldAccent.copy(alpha = 0.5f),
                     unfocusedBorderColor = Color.Transparent,
                 ),
             modifier =
                 Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .liquidGlassCard(shape = RoundedCornerShape(28.dp), elevation = 4.dp)
                     .focusRequester(focusRequester)
                     .onFocusChanged { focusState ->
                         if (focusState.isFocused) {
@@ -491,31 +491,61 @@ fun OnlineSearchResult(
                     state = lazyListState,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    if (searchFilter == null) {
+                    if (viewModel.isError) {
+                        item(key = "search_error") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(32.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.offline),
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(48.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(16.dp))
+                                    Text(
+                                        text = viewModel.errorMessage ?: stringResource(R.string.no_internet_connection),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Spacer(modifier = Modifier.height(16.dp))
+                                    Button(
+                                        onClick = { viewModel.retry() },
+                                        shape = RoundedCornerShape(20.dp)
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.replay),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(text = stringResource(R.string.retry))
+                                    }
+                                }
+                            }
+                        }
+                    } else if (searchFilter == null) {
                         searchSummary?.summaries?.forEach { summary ->
-                            item(key = "title_${summary.title}", contentType = "navigation_title") {
+                            item {
                                 NavigationTitle(summary.title)
                             }
 
                             itemsIndexed(
                                 items = summary.items,
                                 key = { index, item -> "${summary.title}/${item.id}/$index" },
-                                contentType = { _, item ->
-                                    when (item) {
-                                        is SongItem -> "song_item"
-                                        is AlbumItem -> "album_item"
-                                        is ArtistItem -> "artist_item"
-                                        is PlaylistItem -> "playlist_item"
-                                        is PodcastItem -> "podcast_item"
-                                        is EpisodeItem -> "episode_item"
-                                    }
-                                },
                                 itemContent = { index, item -> ytItemContent(item) },
                             )
                         }
 
                         if (searchSummary?.summaries?.isEmpty() == true) {
-                            item(key = "empty_summary", contentType = "empty_placeholder") {
+                            item {
                                 EmptyPlaceholder(
                                     icon = R.drawable.search,
                                     text = stringResource(R.string.no_results_found),
@@ -526,21 +556,11 @@ fun OnlineSearchResult(
                         items(
                             items = itemsPage?.items.orEmpty().distinctBy { it.id },
                             key = { "filtered_${it.id}" },
-                            contentType = { item ->
-                                when (item) {
-                                    is SongItem -> "song_item"
-                                    is AlbumItem -> "album_item"
-                                    is ArtistItem -> "artist_item"
-                                    is PlaylistItem -> "playlist_item"
-                                    is PodcastItem -> "podcast_item"
-                                    is EpisodeItem -> "episode_item"
-                                }
-                            },
                             itemContent = ytItemContent,
                         )
 
                         if (itemsPage?.continuation != null) {
-                            item(key = "loading", contentType = "loading_shimmer") {
+                            item(key = "loading") {
                                 ShimmerHost {
                                     repeat(3) {
                                         ListItemPlaceHolder()
@@ -550,7 +570,7 @@ fun OnlineSearchResult(
                         }
 
                         if (itemsPage?.items?.isEmpty() == true) {
-                            item(key = "empty_filtered", contentType = "empty_placeholder") {
+                            item {
                                 EmptyPlaceholder(
                                     icon = R.drawable.search,
                                     text = stringResource(R.string.no_results_found),
@@ -559,7 +579,7 @@ fun OnlineSearchResult(
                         }
                     }
 
-                    if (searchFilter == null && searchSummary == null || searchFilter != null && itemsPage == null) {
+                    if (!viewModel.isError && ((searchFilter == null && searchSummary == null) || (searchFilter != null && itemsPage == null))) {
                         item {
                             ShimmerHost {
                                 repeat(8) {

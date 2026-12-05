@@ -48,6 +48,24 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 
+import android.webkit.WebResourceRequest
+import java.util.Locale
+
+private fun isTrustedLoginHost(host: String?): Boolean {
+    if (host.isNullOrBlank()) return false
+    val lower = host.lowercase(Locale.US)
+    return lower == "accounts.google.com" ||
+        lower == "music.youtube.com" ||
+        lower == "accounts.youtube.com" ||
+        lower == "myaccount.google.com" ||
+        lower == "consent.youtube.com" ||
+        lower == "consent.google.com" ||
+        lower == "www.youtube.com" ||
+        lower == "m.youtube.com" ||
+        lower.endsWith(".accounts.google.com") ||
+        lower.endsWith(".music.youtube.com")
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -142,6 +160,18 @@ fun LoginScreen(navController: NavController) {
             WebView(webViewContext).apply {
                 webViewClient =
                     object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView,
+                            request: WebResourceRequest,
+                        ): Boolean {
+                            val host = request.url?.host
+                            if (isTrustedLoginHost(host)) {
+                                return false // Allow navigation within trusted login hosts
+                            }
+                            Timber.w("LoginScreen: Blocking navigation to untrusted host: $host")
+                            return true // Block navigation to external hosts
+                        }
+
                         override fun onPageFinished(
                             view: WebView,
                             url: String?,

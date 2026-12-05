@@ -23,12 +23,11 @@ kotlin {
 }
 
 dependencies {
-    api(libs.innertubex)
-    implementation(libs.ktor.client.core)
-    implementation(libs.ktor.client.okhttp)
-    implementation(libs.ktor.client.content.negotiation)
-    implementation(libs.ktor.serialization.json)
-    implementation(libs.ktor.client.encoding)
+    api(libs.ktor.client.core)
+    api(libs.ktor.client.okhttp)
+    api(libs.ktor.client.content.negotiation)
+    api(libs.ktor.serialization.json)
+    api(libs.ktor.client.encoding)
     implementation(libs.brotli)
     implementation(libs.extractor) {
         exclude(group = "com.google.protobuf")

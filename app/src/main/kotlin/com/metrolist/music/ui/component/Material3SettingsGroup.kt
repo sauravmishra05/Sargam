@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.unit.dp
+import com.metrolist.music.ui.theme.liquidGlassCard
 
 /**
  * A Material 3 Expressive style settings group component
@@ -75,14 +76,19 @@ fun Material3SettingsGroup(
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .animateContentSize(),
+                        .animateContentSize()
+                        .liquidGlassCard(
+                            shape = shape,
+                            elevation = 0.dp,
+                            backgroundColor = if (useLowContrast) {
+                                MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.65f)
+                            } else {
+                                null
+                            },
+                        ),
                     shape = shape,
                     colors = CardDefaults.cardColors(
-                        containerColor = if (!useLowContrast) {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerLow
-                        }
+                        containerColor = androidx.compose.ui.graphics.Color.Transparent
                     ),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                 ) {

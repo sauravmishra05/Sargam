@@ -111,7 +111,10 @@ object DiscordRpcManager {
         _lastError.value = null
     }
 
-    private var scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val discordExceptionHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, t ->
+        Timber.tag("DiscordRpcManager").w(t, "Exception in Discord RPC scope")
+    }
+    private var scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + discordExceptionHandler)
 
     private val appId: String = BuildConfigProvider.appId
 
@@ -140,7 +143,7 @@ object DiscordRpcManager {
         }
         if (!scope.isActive) {
             Timber.tag(TAG).i("init: recreating scope after previous destroy")
-            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + discordExceptionHandler)
             gateway = createGateway(scope)
         }
         initialized = true

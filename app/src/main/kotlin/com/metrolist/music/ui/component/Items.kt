@@ -21,6 +21,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -48,9 +49,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -82,6 +83,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastForEachIndexed
 import androidx.compose.ui.zIndex
+import com.metrolist.music.ui.theme.pressScaleEffect
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.Download.STATE_COMPLETED
@@ -97,10 +99,14 @@ import com.metrolist.innertube.models.PlaylistItem
 import com.metrolist.innertube.models.PodcastItem
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.models.YTItem
+import com.metrolist.music.LocalCropAlbumArtState
 import com.metrolist.music.LocalDatabase
 import com.metrolist.music.LocalDownloadUtil
+import com.metrolist.music.LocalDownloadsState
+import com.metrolist.music.LocalGridItemSizeState
 import com.metrolist.music.LocalNavController
 import com.metrolist.music.LocalPlayerConnection
+import com.metrolist.music.LocalSwipeToSongState
 import com.metrolist.music.R
 import com.metrolist.music.constants.CropAlbumArtKey
 import com.metrolist.music.constants.GridItemSize
@@ -139,8 +145,59 @@ const val ActiveBoxAlpha = 0.6f
 
 @Composable
 fun currentGridThumbnailHeight(): Dp {
-    val gridItemSize by rememberEnumPreference(GridItemsSizeKey, GridItemSize.BIG)
+    val gridItemSize = LocalGridItemSizeState.current?.value
+        ?: rememberEnumPreference(GridItemsSizeKey, GridItemSize.BIG).value
     return if (gridItemSize == GridItemSize.BIG) GridThumbnailHeight else SmallGridThumbnailHeight
+}
+
+@Composable
+private fun SongDownloadBadge(
+    songId: String,
+    fallbackDownloaded: Boolean = false,
+) {
+    val downloadsState = LocalDownloadsState.current
+    val downloadState by if (downloadsState != null) {
+        remember(songId, downloadsState) {
+            derivedStateOf {
+                downloadsState.value[songId]?.state
+                    ?: if (fallbackDownloaded) STATE_COMPLETED else null
+            }
+        }
+    } else {
+        val downloadUtil = LocalDownloadUtil.current
+        val downloadFlow = remember(songId, downloadUtil) { downloadUtil.getDownload(songId) }
+        val download by downloadFlow.collectAsStateWithLifecycle(initialValue = null)
+        remember(download, fallbackDownloaded) {
+            derivedStateOf {
+                download?.state ?: if (fallbackDownloaded) STATE_COMPLETED else null
+            }
+        }
+    }
+    Icon.Download(downloadState)
+}
+
+@Composable
+private fun CollectionDownloadBadge(songs: List<Song>) {
+    val downloadsState = LocalDownloadsState.current
+    val allDownloads = downloadsState ?: LocalDownloadUtil.current.downloads.collectAsStateWithLifecycle()
+    val downloadState by remember(songs, allDownloads) {
+        derivedStateOf {
+            if (songs.isEmpty()) {
+                Download.STATE_STOPPED
+            } else {
+                val downloadsMap = allDownloads.value
+                when {
+                    songs.all { downloadsMap[it.id]?.state == STATE_COMPLETED } -> STATE_COMPLETED
+                    songs.any {
+                        val state = downloadsMap[it.id]?.state
+                        state == STATE_QUEUED || state == STATE_DOWNLOADING
+                    } -> STATE_DOWNLOADING
+                    else -> Download.STATE_STOPPED
+                }
+            }
+        }
+    }
+    Icon.Download(downloadState)
 }
 
 @JvmName("ClickableArtistTextEntities")
@@ -443,10 +500,11 @@ fun GridItem(
     thumbnailContent: @Composable BoxWithConstraintsScope.() -> Unit,
     thumbnailRatio: Float = 1f,
     fillMaxWidth: Boolean = false,
+    interactionSource: MutableInteractionSource? = null,
 ) {
     val gridHeight = currentGridThumbnailHeight()
     Column(
-        modifier = if (fillMaxWidth) {
+        modifier = (if (fillMaxWidth) {
             modifier
                 .padding(12.dp)
                 .fillMaxWidth()
@@ -454,7 +512,10 @@ fun GridItem(
             modifier
                 .padding(12.dp)
                 .width(gridHeight * thumbnailRatio)
-        }
+        }).pressScaleEffect(
+            targetScale = 0.97f,
+            interactionSource = interactionSource,
+        )
     ) {
         BoxWithConstraints(
             contentAlignment = Alignment.Center,
@@ -489,6 +550,7 @@ fun GridItem(
     thumbnailContent: @Composable BoxWithConstraintsScope.() -> Unit,
     thumbnailRatio: Float = 1f,
     fillMaxWidth: Boolean = false,
+    interactionSource: MutableInteractionSource? = null,
 ) = GridItem(
     modifier = modifier,
     title = {
@@ -513,7 +575,8 @@ fun GridItem(
     },
     thumbnailContent = thumbnailContent,
     thumbnailRatio = thumbnailRatio,
-    fillMaxWidth = fillMaxWidth
+    fillMaxWidth = fillMaxWidth,
+    interactionSource = interactionSource,
 )
 
 @Composable
@@ -536,9 +599,7 @@ fun SongListItem(
             Icon.Library()
         }
         if (showDownloadIcon) {
-            val download by LocalDownloadUtil.current.getDownload(song.id)
-                .collectAsStateWithLifecycle(initialValue = null)
-            Icon.Download(download?.state)
+            SongDownloadBadge(songId = song.id, fallbackDownloaded = song.song.isDownloaded)
         }
     },
     isSelected: Boolean = false,
@@ -547,7 +608,12 @@ fun SongListItem(
     isSwipeable: Boolean = true,
     trailingContent: @Composable RowScope.() -> Unit = {},
 ) {
-    val swipeEnabled by rememberPreference(SwipeToSongKey, defaultValue = false)
+    val swipeEnabled = if (isSwipeable) {
+        LocalSwipeToSongState.current?.value
+            ?: rememberPreference(SwipeToSongKey, defaultValue = false).value
+    } else {
+        false
+    }
 
     val content: @Composable () -> Unit = {
          ListItem(
@@ -620,13 +686,13 @@ fun SongGridItem(
             Icon.Library()
         }
         if (showDownloadIcon) {
-            val download by LocalDownloadUtil.current.getDownload(song.id).collectAsStateWithLifecycle(initialValue = null)
-            Icon.Download(download?.state)
+            SongDownloadBadge(songId = song.id, fallbackDownloaded = song.song.isDownloaded)
         }
     },
     isActive: Boolean = false,
     isPlaying: Boolean = false,
     fillMaxWidth: Boolean = false,
+    interactionSource: MutableInteractionSource? = null,
 ) = GridItem(
     title = {
         Text(
@@ -667,6 +733,7 @@ fun SongGridItem(
         }
     },
     fillMaxWidth = fillMaxWidth,
+    interactionSource = interactionSource,
     modifier = modifier
 )
 
@@ -692,13 +759,17 @@ fun ArtistListItem(
     subtitle = if (artist.songCount > 0) pluralStringResource(R.plurals.n_song, artist.songCount, artist.songCount) else null,
     badges = badges,
     thumbnailContent = {
-        AsyncImage(
-            model = ImageRequest.Builder(LocalContext.current)
+        val context = LocalContext.current
+        val imageModel = remember(artist.artist.thumbnailUrl) {
+            ImageRequest.Builder(context)
                 .data(artist.artist.thumbnailUrl?.resize(144, 144))
                 .memoryCachePolicy(coil3.request.CachePolicy.ENABLED)
                 .diskCachePolicy(coil3.request.CachePolicy.ENABLED)
                 .networkCachePolicy(coil3.request.CachePolicy.ENABLED)
-                .build(),
+                .build()
+        }
+        AsyncImage(
+            model = imageModel,
             contentDescription = null,
             modifier = Modifier
                 .size(ListThumbnailSize)
@@ -719,18 +790,23 @@ fun ArtistGridItem(
         }
     },
     fillMaxWidth: Boolean = false,
+    interactionSource: MutableInteractionSource? = null,
 ) = GridItem(
     title = artist.artist.name,
     subtitle = if (artist.songCount > 0) pluralStringResource(R.plurals.n_song, artist.songCount, artist.songCount) else "",
     badges = badges,
     thumbnailContent = {
-        AsyncImage(
-            model = ImageRequest.Builder(LocalContext.current)
-                .data(artist.artist.thumbnailUrl?.resize(544, 544))
+        val context = LocalContext.current
+        val imageModel = remember(artist.artist.thumbnailUrl) {
+            ImageRequest.Builder(context)
+                .data(artist.artist.thumbnailUrl?.resize(320, 320))
                 .memoryCachePolicy(coil3.request.CachePolicy.ENABLED)
                 .diskCachePolicy(coil3.request.CachePolicy.ENABLED)
                 .networkCachePolicy(coil3.request.CachePolicy.ENABLED)
-                .build(),
+                .build()
+        }
+        AsyncImage(
+            model = imageModel,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier
@@ -739,6 +815,7 @@ fun ArtistGridItem(
         )
     },
     fillMaxWidth = fillMaxWidth,
+    interactionSource = interactionSource,
     modifier = modifier
 )
 
@@ -748,7 +825,6 @@ fun AlbumListItem(
     modifier: Modifier = Modifier,
     showLikedIcon: Boolean = true,
     badges: @Composable RowScope.() -> Unit = {
-        val downloadUtil = LocalDownloadUtil.current
         val database = LocalDatabase.current
 
         val songs by produceState<List<Song>>(initialValue = emptyList(), album.id) {
@@ -757,29 +833,13 @@ fun AlbumListItem(
             }
         }
 
-        val allDownloads by downloadUtil.downloads.collectAsStateWithLifecycle()
-
-        val downloadState by remember(songs, allDownloads) {
-            androidx.compose.runtime.mutableIntStateOf(
-                if (songs.isEmpty()) {
-                    Download.STATE_STOPPED
-                } else {
-                    when {
-                        songs.all { allDownloads[it.id]?.state == STATE_COMPLETED } -> STATE_COMPLETED
-                        songs.any { allDownloads[it.id]?.state in listOf(STATE_QUEUED, STATE_DOWNLOADING) } -> STATE_DOWNLOADING
-                        else -> Download.STATE_STOPPED
-                    }
-                }
-            )
-        }
-
         if (showLikedIcon && album.album.bookmarkedAt != null) {
             Icon.Favorite()
         }
         if (album.album.explicit) {
             Icon.Explicit()
         }
-        Icon.Download(downloadState)
+        CollectionDownloadBadge(songs)
     },
     isActive: Boolean = false,
     isPlaying: Boolean = false,
@@ -819,7 +879,6 @@ fun AlbumGridItem(
     modifier: Modifier = Modifier,
     coroutineScope: CoroutineScope,
     badges: @Composable RowScope.() -> Unit = {
-        val downloadUtil = LocalDownloadUtil.current
         val database = LocalDatabase.current
 
         val songs by produceState<List<Song>>(initialValue = emptyList(), album.id) {
@@ -828,33 +887,18 @@ fun AlbumGridItem(
             }
         }
 
-        val allDownloads by downloadUtil.downloads.collectAsStateWithLifecycle()
-
-        val downloadState by remember(songs, allDownloads) {
-            androidx.compose.runtime.mutableIntStateOf(
-                if (songs.isEmpty()) {
-                    Download.STATE_STOPPED
-                } else {
-                    when {
-                        songs.all { allDownloads[it.id]?.state == STATE_COMPLETED } -> STATE_COMPLETED
-                        songs.any { allDownloads[it.id]?.state in listOf(STATE_QUEUED, STATE_DOWNLOADING) } -> STATE_DOWNLOADING
-                        else -> Download.STATE_STOPPED
-                    }
-                }
-            )
-        }
-
         if (album.album.bookmarkedAt != null) {
             Icon.Favorite()
         }
         if (album.album.explicit) {
             Icon.Explicit()
         }
-        Icon.Download(downloadState)
+        CollectionDownloadBadge(songs)
     },
     isActive: Boolean = false,
     isPlaying: Boolean = false,
     fillMaxWidth: Boolean = false,
+    interactionSource: MutableInteractionSource? = null,
 ) = GridItem(
     title = {
         Text(
@@ -903,6 +947,7 @@ fun AlbumGridItem(
         )
     },
     fillMaxWidth = fillMaxWidth,
+    interactionSource = interactionSource,
     modifier = modifier
 )
 
@@ -912,7 +957,6 @@ fun PlaylistListItem(
     modifier: Modifier = Modifier,
     autoPlaylist: Boolean = false,
     badges: @Composable RowScope.() -> Unit = {
-        val downloadUtil = LocalDownloadUtil.current
         val database = LocalDatabase.current
 
         val songs by produceState<List<Song>>(initialValue = emptyList(), playlist.id) {
@@ -921,23 +965,7 @@ fun PlaylistListItem(
             }
         }
 
-        val allDownloads by downloadUtil.downloads.collectAsStateWithLifecycle()
-
-        val downloadState by remember(songs, allDownloads) {
-            androidx.compose.runtime.mutableIntStateOf(
-                if (songs.isEmpty()) {
-                    Download.STATE_STOPPED
-                } else {
-                    when {
-                        songs.all { allDownloads[it.id]?.state == STATE_COMPLETED } -> STATE_COMPLETED
-                        songs.any { allDownloads[it.id]?.state in listOf(STATE_QUEUED, STATE_DOWNLOADING) } -> STATE_DOWNLOADING
-                        else -> Download.STATE_STOPPED
-                    }
-                }
-            )
-        }
-
-        Icon.Download(downloadState)
+        CollectionDownloadBadge(songs)
     },
     trailingContent: @Composable RowScope.() -> Unit = {}
 ) = ListItem(
@@ -993,7 +1021,6 @@ fun PlaylistGridItem(
     modifier: Modifier = Modifier,
     autoPlaylist: Boolean = false,
     badges: @Composable RowScope.() -> Unit = {
-        val downloadUtil = LocalDownloadUtil.current
         val database = LocalDatabase.current
 
         val songs by produceState<List<Song>>(initialValue = emptyList(), playlist.id) {
@@ -1002,25 +1029,10 @@ fun PlaylistGridItem(
             }
         }
 
-        val allDownloads by downloadUtil.downloads.collectAsStateWithLifecycle()
-
-        val downloadState by remember(songs, allDownloads) {
-            mutableIntStateOf(
-                if (songs.isEmpty()) {
-                    Download.STATE_STOPPED
-                } else {
-                    when {
-                        songs.all { allDownloads[it.id]?.state == STATE_COMPLETED } -> STATE_COMPLETED
-                        songs.any { allDownloads[it.id]?.state in listOf(STATE_QUEUED, STATE_DOWNLOADING) } -> STATE_DOWNLOADING
-                        else -> Download.STATE_STOPPED
-                    }
-                }
-            )
-        }
-
-        Icon.Download(downloadState)
+        CollectionDownloadBadge(songs)
     },
     fillMaxWidth: Boolean = false,
+    interactionSource: MutableInteractionSource? = null,
 ) = GridItem(
     title = {
         Text(
@@ -1089,6 +1101,7 @@ fun PlaylistGridItem(
         )
     },
     fillMaxWidth = fillMaxWidth,
+    interactionSource = interactionSource,
     modifier = modifier
 )
 
@@ -1153,38 +1166,18 @@ fun YouTubeListItem(
     isSwipeable: Boolean = true,
     trailingContent: @Composable RowScope.() -> Unit = {},
     badges: @Composable RowScope.() -> Unit = {
-        val database = LocalDatabase.current
-        val song by produceState<Song?>(initialValue = null, item.id) {
-            if (item is SongItem) {
-                withContext(Dispatchers.IO) {
-                    value = database.song(item.id).firstOrNull()
-                }
-            }
-        }
-        val album by produceState<Album?>(initialValue = null, item.id) {
-            if (item is AlbumItem) {
-                withContext(Dispatchers.IO) {
-                    value = database.album(item.id).firstOrNull()
-                }
-            }
-        }
-
-        if ((item is SongItem && song?.song?.liked == true) ||
-            (item is AlbumItem && album?.album?.bookmarkedAt != null)
-        ) {
-            Icon.Favorite()
-        }
         if (item.explicit) Icon.Explicit()
-        // if (item is SongItem && song?.song?.inLibrary != null) {
-        //     Icon.Library()
-        // }
         if (item is SongItem) {
-            val download by LocalDownloadUtil.current.getDownload(item.id).collectAsStateWithLifecycle(null)
-            Icon.Download(download?.state)
+            SongDownloadBadge(songId = item.id)
         }
     },
 ) {
-    val swipeEnabled by rememberPreference(SwipeToSongKey, defaultValue = false)
+    val swipeEnabled = if (item is SongItem && isSwipeable) {
+        LocalSwipeToSongState.current?.value
+            ?: rememberPreference(SwipeToSongKey, defaultValue = false).value
+    } else {
+        false
+    }
 
     val content: @Composable () -> Unit = {
         ListItem(
@@ -1233,38 +1226,16 @@ fun YouTubeGridItem(
     modifier: Modifier = Modifier,
     coroutineScope: CoroutineScope? = null,
     badges: @Composable RowScope.() -> Unit = {
-        val database = LocalDatabase.current
-        val song by produceState<Song?>(initialValue = null, item.id) {
-            if (item is SongItem) {
-                withContext(Dispatchers.IO) {
-                    value = database.song(item.id).firstOrNull()
-                }
-            }
-        }
-        val album by produceState<Album?>(initialValue = null, item.id) {
-            if (item is AlbumItem) {
-                withContext(Dispatchers.IO) {
-                    value = database.album(item.id).firstOrNull()
-                }
-            }
-        }
-
-        if (item is SongItem && song?.song?.liked == true ||
-            item is AlbumItem && album?.album?.bookmarkedAt != null
-        ) {
-            Icon.Favorite()
-        }
         if (item.explicit) Icon.Explicit()
-        // if (item is SongItem && song?.song?.inLibrary != null) Icon.Library()
         if (item is SongItem) {
-            val download by LocalDownloadUtil.current.getDownload(item.id).collectAsStateWithLifecycle(null)
-            Icon.Download(download?.state)
+            SongDownloadBadge(songId = item.id)
         }
     },
     thumbnailRatio: Float = if (item is SongItem) 16f / 9 else 1f,
     isActive: Boolean = false,
     isPlaying: Boolean = false,
     fillMaxWidth: Boolean = false,
+    interactionSource: MutableInteractionSource? = null,
 ) = GridItem(
     title = {
         Text(
@@ -1274,7 +1245,7 @@ fun YouTubeGridItem(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = if (item is ArtistItem) TextAlign.Center else TextAlign.Start,
-            modifier = Modifier.basicMarquee().fillMaxWidth()
+            modifier = Modifier.fillMaxWidth()
         )
     },
      subtitle = {
@@ -1337,6 +1308,7 @@ fun YouTubeGridItem(
     },
     thumbnailRatio = thumbnailRatio,
     fillMaxWidth = fillMaxWidth,
+    interactionSource = interactionSource,
     modifier = modifier
 )
 
@@ -1477,7 +1449,8 @@ fun ItemThumbnail(
     isSelected: Boolean = false,
     thumbnailRatio: Float = 1f
 ) {
-    val cropAlbumArt by rememberPreference(CropAlbumArtKey, false)
+    val cropAlbumArt = LocalCropAlbumArtState.current?.value
+        ?: rememberPreference(CropAlbumArtKey, false).value
     
     Box(
         contentAlignment = Alignment.Center,
@@ -1487,13 +1460,17 @@ fun ItemThumbnail(
             .clip(shape)
     ) {
         if (albumIndex == null) {
-            AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
-                    .data(thumbnailUrl?.resize(200, 200))
+            val context = LocalContext.current
+            val imageModel = remember(thumbnailUrl) {
+                ImageRequest.Builder(context)
+                    .data(thumbnailUrl?.resize(160, 160))
                     .memoryCachePolicy(coil3.request.CachePolicy.ENABLED)
                     .diskCachePolicy(coil3.request.CachePolicy.ENABLED)
                     .networkCachePolicy(coil3.request.CachePolicy.ENABLED)
-                    .build(),
+                    .build()
+            }
+            AsyncImage(
+                model = imageModel,
                 contentDescription = null,
                 contentScale = if (cropAlbumArt) ContentScale.Crop else ContentScale.Fit,
                 modifier = Modifier
@@ -1559,7 +1536,8 @@ fun LocalThumbnail(
     playButtonVisible: Boolean = false,
     thumbnailRatio: Float = 1f
 ) {
-    val cropAlbumArt by rememberPreference(CropAlbumArtKey, false)
+    val cropAlbumArt = LocalCropAlbumArtState.current?.value
+        ?: rememberPreference(CropAlbumArtKey, false).value
     
     Box(
         contentAlignment = Alignment.Center,
@@ -1567,13 +1545,17 @@ fun LocalThumbnail(
             .aspectRatio(thumbnailRatio)
             .clip(shape)
     ) {
-        AsyncImage(
-            model = ImageRequest.Builder(LocalContext.current)
-                .data(thumbnailUrl)
+        val context = LocalContext.current
+        val imageModel = remember(thumbnailUrl) {
+            ImageRequest.Builder(context)
+                .data(thumbnailUrl?.resize(160, 160))
                 .memoryCachePolicy(coil3.request.CachePolicy.ENABLED)
                 .diskCachePolicy(coil3.request.CachePolicy.ENABLED)
                 .networkCachePolicy(coil3.request.CachePolicy.ENABLED)
-                .build(),
+                .build()
+        }
+        AsyncImage(
+            model = imageModel,
             contentDescription = null,
             contentScale = if (cropAlbumArt) ContentScale.Crop else ContentScale.Fit,
             modifier = Modifier.fillMaxSize()
@@ -1665,7 +1647,8 @@ fun PlaylistThumbnail(
     shape: Shape,
     cacheKey: String? = null
 ) {
-    val cropAlbumArt by rememberPreference(CropAlbumArtKey, false)
+    val cropAlbumArt = LocalCropAlbumArtState.current?.value
+        ?: rememberPreference(CropAlbumArtKey, false).value
     
     when (thumbnails.size) {
         0 -> Box(

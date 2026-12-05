@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import com.metrolist.music.BuildConfig
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.music.db.entities.PlaylistSong
 import java.io.File
@@ -151,7 +152,7 @@ private fun createExportFile(
     filename: String,
 ): File {
     // Create directory if it doesn't exist
-    val exportDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "MetrolistExports")
+    val exportDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "SargamExports")
     if (!exportDir.exists()) {
         exportDir.mkdirs()
     }
@@ -183,7 +184,7 @@ private fun getFileUri(
 ): Uri =
     FileProvider.getUriForFile(
         context,
-        "${context.packageName}.FileProvider",
+        "${BuildConfig.APPLICATION_ID}.provider",
         file,
     )
 
@@ -200,7 +201,7 @@ fun saveToPublicDocuments(
     context: Context,
     source: File,
     mimeType: String,
-    subdirectory: String = "MetrolistExports",
+    subdirectory: String = "SargamExports",
 ): Result<Uri> {
     return try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

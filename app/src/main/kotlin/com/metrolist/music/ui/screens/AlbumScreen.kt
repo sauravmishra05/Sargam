@@ -395,8 +395,7 @@ fun AlbumScreen(
             if (filteredSongs.isNotEmpty()) {
                 itemsIndexed(
                     items = filteredSongs,
-                    key = { index, song -> "${song.id}_$index" },
-                    contentType = { _, _ -> "song_item" },
+                    key = { _, song -> song.id },
                 ) { index, song ->
                     val onCheckedChange: (Boolean) -> Unit = {
                         if (it) {

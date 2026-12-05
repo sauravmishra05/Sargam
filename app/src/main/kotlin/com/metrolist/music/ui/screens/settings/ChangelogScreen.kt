@@ -185,7 +185,7 @@ fun ReleaseItem(release: ReleaseInfo) {
             shape = RoundedCornerShape(16.dp)
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
-                MarkdownText(release.cleanedDescription)
+                MarkdownText(release.description)
             }
         }
     }

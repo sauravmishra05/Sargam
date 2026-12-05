@@ -82,18 +82,22 @@ class App :
 
         // Plant logging BEFORE cipher init so the synchronous config-store load
         // (bundled asset + cached overlay) is captured, not just the async remote refresh.
-        Timber.plant(Timber.DebugTree())
+        if (BuildConfig.DEBUG) {
+            Timber.plant(Timber.DebugTree())
+        }
 
-        // Initialize cipher deobfuscator for WEB_REMIX streaming
-        CipherDeobfuscator.initialize(this)
+        // Initialize cipher deobfuscator for WEB_REMIX streaming on background I/O dispatcher
+        applicationScope.launch(Dispatchers.IO) {
+            CipherDeobfuscator.initialize(this@App)
+        }
 
         // Pre-read Coil cache size on background to avoid runBlocking in newImageLoader
         applicationScope.launch(Dispatchers.IO) {
             cachedCoilCacheSize = dataStore.data.map { it[MaxImageCacheSizeKey] ?: 512 }.first()
         }
 
-        // تهيئة إعدادات التطبيق عند الإقلاع
-        applicationScope.launch {
+        // Initialize settings on background I/O dispatcher
+        applicationScope.launch(Dispatchers.IO) {
             // Apply settings (incl. YouTube.proxy) FIRST: the cipher/PoToken OkHttpClients are built
             // once and cached, so warming them before the proxy is set would snapshot a null proxy and
             // bypass a configured proxy for the whole session. Warm-up is launched only after this.
@@ -291,10 +295,10 @@ class App :
     }
 
     @Volatile
-    private var cachedCoilCacheSize: Int = 512
+    private var cachedCoilCacheSize: Int? = null
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {
-        val cacheSize = cachedCoilCacheSize
+        val cacheSize = cachedCoilCacheSize ?: 512
         return ImageLoader
             .Builder(this)
             .apply {

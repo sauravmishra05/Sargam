@@ -258,8 +258,10 @@ class ListenTogetherClient
             }
         }
 
-        // Initialize scope early before init block since it's used in observeNetworkChanges()
-        private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        private val clientExceptionHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, t ->
+            timber.log.Timber.tag("ListenTogetherClient").w(t, "Exception in ListenTogetherClient scope")
+        }
+        private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob() + clientExceptionHandler)
 
         // State flows - initialized before init block to avoid NullPointerException when accessing log()
         private val _connectionState = MutableStateFlow(ConnectionState.DISCONNECTED)
@@ -860,7 +862,7 @@ class ListenTogetherClient
                 wakeLock =
                     powerManager?.newWakeLock(
                         PowerManager.PARTIAL_WAKE_LOCK,
-                        "Metrolist:ListenTogether",
+                        "Sargam:ListenTogether",
                     )
             }
             // Always release before acquiring so that the timeout is reset on each call.

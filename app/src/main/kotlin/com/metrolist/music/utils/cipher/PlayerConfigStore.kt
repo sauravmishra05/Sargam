@@ -114,7 +114,10 @@ object PlayerConfigStore {
     internal fun armRejectionCooldownForTest(ms: Long) { lastRejectionAttemptMs = ms }
 
     private val refreshMutex = Mutex()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val configExceptionHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, t ->
+        Timber.tag("PlayerConfigStore").w(t, "Exception in PlayerConfigStore scope")
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + configExceptionHandler)
 
     // Built once on first use (mirrors PlayerJsFetcher's single client) so config refreshes
     // reuse one connection pool/dispatcher instead of allocating a fresh client per fetch.

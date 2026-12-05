@@ -18,7 +18,6 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import androidx.core.content.ContextCompat
 import com.metrolist.shazamkit.Shazam
-import com.metrolist.shazamkit.models.RecognitionResult
 import com.metrolist.shazamkit.models.RecognitionStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -79,27 +78,35 @@ object MusicRecognitionService {
         
         try {
             // Step 1: Record audio
-            val audioData = recordAudio()
-            Timber.tag(TAG).d("Audio recorded: %d bytes", audioData.size)
+            val (audioData, recordedSampleRate) = recordAudio()
+            Timber.tag(TAG).d("Audio recorded: %d bytes at %dHz", audioData.size, recordedSampleRate)
 
             _recognitionStatus.value = RecognitionStatus.Processing
             
             // Step 2: Convert to mono if needed and resample to 16kHz
-            Timber.tag(TAG).d("Resampling audio from %dHz to %dHz", RECORDING_SAMPLE_RATE, VibraSignature.REQUIRED_SAMPLE_RATE)
-            val decodedAudio = DecodedAudio(
-                data = audioData,
-                channelCount = 1,
-                sampleRate = RECORDING_SAMPLE_RATE,
-                pcmEncoding = AUDIO_FORMAT
-            )
-            
-            val resampledAudio = AudioResampler.resample(
-                decodedAudio,
-                VibraSignature.REQUIRED_SAMPLE_RATE
-            ).getOrElse { error ->
-                Timber.tag(TAG).e(error, "Audio resampling failed")
-                _recognitionStatus.value = RecognitionStatus.Error("Failed to resample audio: ${error.message}")
-                return@withContext _recognitionStatus.value
+            val resampledAudio = if (recordedSampleRate == VibraSignature.REQUIRED_SAMPLE_RATE) {
+                DecodedAudio(
+                    data = audioData,
+                    channelCount = 1,
+                    sampleRate = recordedSampleRate,
+                    pcmEncoding = AUDIO_FORMAT
+                )
+            } else {
+                Timber.tag(TAG).d("Resampling audio from %dHz to %dHz", recordedSampleRate, VibraSignature.REQUIRED_SAMPLE_RATE)
+                val decodedAudio = DecodedAudio(
+                    data = audioData,
+                    channelCount = 1,
+                    sampleRate = recordedSampleRate,
+                    pcmEncoding = AUDIO_FORMAT
+                )
+                AudioResampler.resample(
+                    decodedAudio,
+                    VibraSignature.REQUIRED_SAMPLE_RATE
+                ).getOrElse { error ->
+                    Timber.tag(TAG).e(error, "Audio resampling failed")
+                    _recognitionStatus.value = RecognitionStatus.Error("Failed to resample audio: ${error.message}")
+                    return@withContext _recognitionStatus.value
+                }
             }
             Timber.tag(TAG).d("Resampled audio: %d bytes, %d channels, %dHz", resampledAudio.data.size, resampledAudio.channelCount, resampledAudio.sampleRate)
             
@@ -152,45 +159,89 @@ object MusicRecognitionService {
         }
     }
     
-    @SuppressLint("MissingPermission")
-    private suspend fun recordAudio(): ByteArray = withContext(Dispatchers.IO) {
-        val bufferSize = AudioRecord.getMinBufferSize(
-            RECORDING_SAMPLE_RATE,
-            CHANNEL_CONFIG,
-            AUDIO_FORMAT
-        )
-        Timber.tag(TAG).d("Recording audio: sampleRate=%d, bufferSize=%d, durationMs=%d", RECORDING_SAMPLE_RATE, bufferSize, RECORDING_DURATION_MS)
+    private data class RecordedAudioResult(
+        val data: ByteArray,
+        val sampleRate: Int
+    ) {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (javaClass != other?.javaClass) return false
+            other as RecordedAudioResult
+            return data.contentEquals(other.data) && sampleRate == other.sampleRate
+        }
 
-        val audioRecord = AudioRecord(
-            MediaRecorder.AudioSource.MIC,
-            RECORDING_SAMPLE_RATE,
-            CHANNEL_CONFIG,
-            AUDIO_FORMAT,
-            bufferSize
-        )
-        
+        override fun hashCode(): Int {
+            var result = data.contentHashCode()
+            result = 31 * result + sampleRate
+            return result
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun recordAudio(): RecordedAudioResult = withContext(Dispatchers.IO) {
+        val sampleRatesToTry = intArrayOf(VibraSignature.REQUIRED_SAMPLE_RATE, RECORDING_SAMPLE_RATE, 48000)
+        var audioRecord: AudioRecord? = null
+        var selectedSampleRate = VibraSignature.REQUIRED_SAMPLE_RATE
+        var bufferSize = -1
+
+        for (rate in sampleRatesToTry) {
+            val minBuf = AudioRecord.getMinBufferSize(
+                rate,
+                CHANNEL_CONFIG,
+                AUDIO_FORMAT
+            )
+            if (minBuf > 0) {
+                try {
+                    val record = AudioRecord(
+                        MediaRecorder.AudioSource.MIC,
+                        rate,
+                        CHANNEL_CONFIG,
+                        AUDIO_FORMAT,
+                        minBuf
+                    )
+                    if (record.state == AudioRecord.STATE_INITIALIZED) {
+                        audioRecord = record
+                        selectedSampleRate = rate
+                        bufferSize = minBuf
+                        break
+                    } else {
+                        record.release()
+                    }
+                } catch (e: Exception) {
+                    Timber.tag(TAG).w(e, "Failed to initialize AudioRecord at %dHz", rate)
+                }
+            }
+        }
+
+        val record = audioRecord ?: throw IllegalStateException("Unable to initialize AudioRecord at any supported sample rate")
+        Timber.tag(TAG).d("Recording audio: sampleRate=%d, bufferSize=%d, durationMs=%d", selectedSampleRate, bufferSize, RECORDING_DURATION_MS)
+
         val outputStream = ByteArrayOutputStream()
         val buffer = ByteArray(bufferSize)
         val startTime = System.currentTimeMillis()
         
         try {
-            audioRecord.startRecording()
+            record.startRecording()
             Timber.tag(TAG).d("AudioRecord started, recording for %dms", RECORDING_DURATION_MS)
 
             while (System.currentTimeMillis() - startTime < RECORDING_DURATION_MS && isActive) {
-                val bytesRead = audioRecord.read(buffer, 0, bufferSize)
+                val bytesRead = record.read(buffer, 0, bufferSize)
                 if (bytesRead > 0) {
                     outputStream.write(buffer, 0, bytesRead)
                 }
             }
         } finally {
-            audioRecord.stop()
-            audioRecord.release()
+            try {
+                record.stop()
+            } catch (e: Exception) {
+                Timber.tag(TAG).w(e, "Error stopping AudioRecord")
+            }
+            record.release()
         }
 
         val totalBytes = outputStream.size()
-        Timber.tag(TAG).d("Audio recording complete: %d bytes collected", totalBytes)
-        outputStream.toByteArray()
+        Timber.tag(TAG).d("Audio recording complete: %d bytes collected at %dHz", totalBytes, selectedSampleRate)
+        RecordedAudioResult(outputStream.toByteArray(), selectedSampleRate)
     }
     
     fun reset() {

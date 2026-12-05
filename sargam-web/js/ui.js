@@ -21,9 +21,15 @@ const UI = {
       if (res.ok) {
         const data = await res.json();
         if (data && data.apkUrl) {
-          document.querySelectorAll('a[download]').forEach(link => {
+          document.querySelectorAll('a[data-apk-download="true"]').forEach(link => {
             link.href = data.apkUrl;
           });
+        }
+        if (data && data.versionName) {
+          const badge = document.getElementById('web-version-badge');
+          if (badge) {
+            badge.textContent = `v${data.versionName} Lossless Audio`;
+          }
         }
       }
     } catch (e) {
@@ -300,7 +306,7 @@ const UI = {
     const shareData = {
       title: 'Sargam Web',
       text: 'Sargam \u2013 Music for everyone \uD83C\uDFB5\nHindi \u2022 Bhojpuri \u2022 Haryanvi \u2022 Punjabi \u2022 English & more',
-      url: 'https://sauravmishraa05-art.github.io/sargam/'
+      url: 'https://sauravmishra05.github.io/sargam-web/'
     };
 
     if (navigator.share) {
@@ -317,7 +323,7 @@ const UI = {
   },
 
   copyShareLinkToClipboard() {
-    const urlToCopy = 'https://sauravmishraa05-art.github.io/sargam/';
+    const urlToCopy = 'https://sauravmishra05.github.io/sargam-web/';
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(urlToCopy).then(() => {
         this.showToast('Link copied to clipboard!');
@@ -343,7 +349,7 @@ const UI = {
       document.execCommand('copy');
       this.showToast('Link copied to clipboard!');
     } catch (err) {
-      this.showToast('https://sauravmishraa05-art.github.io/sargam/');
+      this.showToast('https://sauravmishra05.github.io/sargam-web/');
     }
     document.body.removeChild(textArea);
   },

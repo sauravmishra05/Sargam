@@ -75,7 +75,10 @@ object YTPlayerUtils {
     // here and never reach ExoPlayer, so without this trigger a WEB_REMIX-disabled user would never
     // self-heal a stale/wrong cipher config. Kept off the resolution coroutine so the (network)
     // refresh never blocks falling through to the next client.
-    private val cipherRefreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val cipherExceptionHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, t ->
+        Timber.tag(TAG).w(t, "Exception in cipher refresh scope")
+    }
+    private val cipherRefreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + cipherExceptionHandler)
 
     private val MAIN_CLIENT: YouTubeClient = WEB_REMIX
     private val fallbackStrategy = ContentAwareFallbackStrategy()

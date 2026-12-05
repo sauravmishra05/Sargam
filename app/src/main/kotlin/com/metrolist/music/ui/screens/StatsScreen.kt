@@ -454,7 +454,7 @@ fun StatsScreen(
                     ) {
                         itemsIndexed(
                             items = mostPlayedSongsStats,
-                            key = { index, song -> "${song.id}_$index" },
+                            key = { _, song -> song.id },
                         ) { index, song ->
                             LocalSongsGrid(
                                 title = "${index + 1}. ${song.title}",

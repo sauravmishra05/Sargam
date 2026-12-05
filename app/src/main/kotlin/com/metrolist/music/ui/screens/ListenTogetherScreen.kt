@@ -6,6 +6,7 @@
 package com.metrolist.music.ui.screens
 
 import android.content.Context
+import android.content.Intent
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -88,6 +89,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import com.metrolist.music.LocalListenTogetherManager
 import com.metrolist.music.LocalPlayerAwareWindowInsets
 import com.metrolist.music.R
+import com.metrolist.music.constants.AccountNameKey
 import com.metrolist.music.constants.AppBarHeight
 import com.metrolist.music.constants.ListenTogetherInTopBarKey
 import com.metrolist.music.constants.ListenTogetherUsernameKey
@@ -130,8 +132,9 @@ fun ListenTogetherScreen(
     val shouldShowTopBar = showTopBar || listenTogetherInTopBar
 
     var savedUsername by rememberPreference(ListenTogetherUsernameKey, "")
+    val accountNamePref by rememberPreference(AccountNameKey, "")
     var roomCodeInput by rememberSaveable { mutableStateOf("") }
-    var usernameInput by rememberSaveable { mutableStateOf(savedUsername) }
+    var usernameInput by rememberSaveable { mutableStateOf(savedUsername.ifBlank { accountNamePref.takeIf { it != "Guest" }.orEmpty() }) }
 
     var isCreatingRoom by rememberSaveable { mutableStateOf(false) }
     var isJoiningRoom by rememberSaveable { mutableStateOf(false) }
@@ -144,9 +147,9 @@ fun ListenTogetherScreen(
     val invalidRoomCodeText = stringResource(R.string.invalid_room_code)
     val joinRequestDeniedText = stringResource(R.string.join_request_denied)
 
-    LaunchedEffect(savedUsername) {
-        if (usernameInput.isBlank() && savedUsername.isNotBlank()) {
-            usernameInput = savedUsername
+    LaunchedEffect(savedUsername, accountNamePref) {
+        if (usernameInput.isBlank()) {
+            usernameInput = savedUsername.ifBlank { accountNamePref.takeIf { it != "Guest" }.orEmpty() }
         }
     }
 
@@ -738,6 +741,28 @@ private fun RoomStatusCard(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(stringResource(R.string.copy_code))
+                    }
+
+                    Button(
+                        onClick = {
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(
+                                    Intent.EXTRA_TEXT,
+                                    "Join my Sargam Listen Together room!\nRoom Code: $roomCode\nJoin Link: $inviteLink"
+                                )
+                            }
+                            context.startActivity(Intent.createChooser(shareIntent, "Share Room Code"))
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.share),
+                            contentDescription = stringResource(R.string.share),
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(stringResource(R.string.share))
                     }
                 }
             }

@@ -9,30 +9,16 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
-import androidx.datastore.preferences.core.edit
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.launch
-import com.metrolist.innertube.utils.parseCookieString
-import com.metrolist.innertube.utils.sha1
 import com.metrolist.music.R
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import com.metrolist.music.constants.DataSyncIdKey
-import com.metrolist.music.constants.InnerTubeCookieKey
-import com.metrolist.music.constants.VisitorDataKey
 import com.metrolist.music.db.InternalDatabase
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.ArtistEntity
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.db.entities.SongEntity
-import com.metrolist.music.extensions.div
 import com.metrolist.music.extensions.tryOrNull
 import com.metrolist.music.extensions.zipInputStream
 import com.metrolist.music.extensions.zipOutputStream
@@ -40,23 +26,71 @@ import com.metrolist.music.playback.MusicService
 import com.metrolist.music.playback.MusicService.Companion.PERSISTENT_AUTOMIX_FILE
 import com.metrolist.music.playback.MusicService.Companion.PERSISTENT_PLAYER_STATE_FILE
 import com.metrolist.music.playback.MusicService.Companion.PERSISTENT_QUEUE_FILE
+import com.metrolist.music.utils.BackupPreferencesSanitizer
+import com.metrolist.music.utils.SanitizedBackupResult
+import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.reportException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import timber.log.Timber
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.UUID
 import java.util.zip.ZipEntry
 import javax.inject.Inject
 
 data class BackupPreviewInfo(
-    val hasAuthData: Boolean = false,
-    val accountName: String? = null,
-    val accountEmail: String? = null,
-    val accountImageUrl: String? = null,
-    val cookie: String? = null,
+    val isValidBackup: Boolean = false,
+    val hasSettings: Boolean = false,
+    val hasDatabase: Boolean = false,
+    val hasSkippedCredentials: Boolean = false,
+    val skippedCredentialCount: Int = 0,
+)
+
+internal sealed interface RestoreResult {
+    data object Success : RestoreResult
+    data object IncompatibleDatabase : RestoreResult
+    data object Failed : RestoreResult
+}
+
+internal data class RestoreTransactionHooks(
+    val onDatabaseClosed: () -> Unit = {},
+    val promoteDatabase: (stagedFile: File, targetFile: File) -> Unit = { staged, target ->
+        if (!staged.renameTo(target)) {
+            error("Failed to promote restored DB")
+        }
+    },
+    val applyPreferences: suspend (
+        liveDataStore: DataStore<Preferences>,
+        sanitizedPreferences: Preferences,
+        clearAuthData: Boolean,
+    ) -> Unit = { liveDataStore, sanitizedPreferences, clearAuthData ->
+        BackupPreferencesSanitizer.applySanitizedRestorePreferences(
+            liveDataStore = liveDataStore,
+            sanitizedPreferences = sanitizedPreferences,
+            clearAuthData = clearAuthData,
+        )
+    },
+    val beforeCommit: suspend () -> Unit = {},
+    val rollbackDatabase: (backupFile: File, targetFile: File) -> Unit = { backup, target ->
+        if (!backup.renameTo(target)) {
+            error("Failed to restore database backup during rollback")
+        }
+    },
+    val rollbackPreferences: suspend (
+        liveDataStore: DataStore<Preferences>,
+        snapshot: Preferences,
+    ) -> Unit = { liveDataStore, snapshot ->
+        BackupPreferencesSanitizer.restorePreferencesSnapshot(
+            liveDataStore = liveDataStore,
+            snapshot = snapshot,
+        )
+    },
 )
 
 data class CsvImportState(
@@ -77,17 +111,48 @@ class BackupRestoreViewModel @Inject constructor(
     val database: MusicDatabase,
 ) : ViewModel() {
     fun backup(context: Context, uri: Uri) {
-        runCatching {
-            context.applicationContext.contentResolver.openOutputStream(uri)?.use {
-                it.buffered().zipOutputStream().use { outputStream ->
-                    (context.filesDir / "datastore" / SETTINGS_FILENAME).inputStream().buffered()
-                        .use { inputStream ->
-                            outputStream.putNextEntry(ZipEntry(SETTINGS_FILENAME))
-                            inputStream.copyTo(outputStream)
-                        }
-                    runBlocking(Dispatchers.IO) {
-                        database.checkpoint()
+        val appContext = context.applicationContext
+        viewModelScope.launch(Dispatchers.IO) {
+            createSanitizedBackup(appContext, uri)
+                .onSuccess {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(appContext, R.string.backup_create_success, Toast.LENGTH_SHORT).show()
                     }
+                }.onFailure {
+                    reportException(it)
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(appContext, R.string.backup_create_failed, Toast.LENGTH_SHORT).show()
+                    }
+                }
+        }
+    }
+
+    internal suspend fun createSanitizedBackup(
+        context: Context,
+        uri: Uri,
+    ): Result<SanitizedBackupResult> = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        val stagingDir = File(appContext.cacheDir, "sargam_backup_${UUID.randomUUID()}")
+        stagingDir.mkdirs()
+
+        try {
+            runCatching {
+                val livePreferences = appContext.dataStore.data.first()
+                val stagedSettingsFile = File(stagingDir, SETTINGS_FILENAME)
+                val sanitizedResult =
+                    BackupPreferencesSanitizer.writeSanitizedPreferences(
+                        sourcePreferences = livePreferences,
+                        destinationFile = stagedSettingsFile,
+                    )
+
+                database.checkpoint()
+                val stagedZipFile = File(stagingDir, "backup.zip")
+                stagedZipFile.outputStream().buffered().zipOutputStream().use { outputStream ->
+                    stagedSettingsFile.inputStream().buffered().use { inputStream ->
+                        outputStream.putNextEntry(ZipEntry(SETTINGS_FILENAME))
+                        inputStream.copyTo(outputStream)
+                    }
+
                     val dbPath = database.openHelper.writableDatabase.path
                     if (dbPath != null) {
                         FileInputStream(dbPath).use { inputStream ->
@@ -110,393 +175,440 @@ class BackupRestoreViewModel @Inject constructor(
                         }
                     }
                 }
+
+                appContext.contentResolver.openOutputStream(uri)?.use { out ->
+                    stagedZipFile.inputStream().buffered().use { it.copyTo(out) }
+                } ?: error("Could not open backup destination stream")
+
+                Timber.tag("BACKUP").i(
+                    "Created sanitized backup (excludedKeys=${sanitizedResult.excludedKeyNames.size}, retainedKeys=${sanitizedResult.retainedKeyCount})",
+                )
+                sanitizedResult
             }
-        }.onSuccess {
-            Toast.makeText(context, R.string.backup_create_success, Toast.LENGTH_SHORT).show()
-        }.onFailure {
-            reportException(it)
-            Toast.makeText(context, R.string.backup_create_failed, Toast.LENGTH_SHORT).show()
+        } finally {
+            stagingDir.deleteRecursively()
         }
     }
 
     fun restore(context: Context, uri: Uri, clearAuthData: Boolean = false) {
-        // Run in viewModelScope to allow suspending
+        val appContext = context.applicationContext
         viewModelScope.launch(Dispatchers.IO) {
-            val restoreDbName = "restored_${InternalDatabase.DB_NAME}"
-            val restoreDbPath = context.getDatabasePath(restoreDbName).absolutePath
-            val tempSettings = File(context.filesDir, "datastore/$SETTINGS_FILENAME.restore")
-
-            runCatching {
-                Timber.tag("RESTORE").i("Starting restore from URI: $uri, clearAuthData: $clearAuthData")
-
-                val currentDbPath = database.openHelper.writableDatabase.path
-                if (currentDbPath == null) {
-                    Timber.tag("RESTORE").e("Database path is null, cannot restore")
-                    return@launch
-                }
-
-                File(restoreDbPath).delete()
-                File("$restoreDbPath-wal").delete()
-                File("$restoreDbPath-shm").delete()
-                tempSettings.delete()
-
-                var foundDb = false
-                var foundSettings = false
-
-                context.applicationContext.contentResolver.openInputStream(uri)?.use { raw ->
-                    raw.zipInputStream().use { inputStream ->
-                        var entry = tryOrNull { inputStream.nextEntry }
-                        while (entry != null) {
-                            Timber.tag("RESTORE").i("Found zip entry: ${entry.name}")
-                            when (entry.name) {
-                                SETTINGS_FILENAME -> {
-                                    foundSettings = true
-                                    tempSettings.outputStream().use { it.write(inputStream.readBytes()) }
-                                }
-                                InternalDatabase.DB_NAME -> {
-                                    foundDb = true
-                                    FileOutputStream(restoreDbPath).use { inputStream.copyTo(it) }
-                                }
-                                "${InternalDatabase.DB_NAME}-wal" -> {
-                                    // Skip WAL — we'll open cleanly
-                                }
-                                "${InternalDatabase.DB_NAME}-shm" -> {
-                                    // Skip SHM — we'll open cleanly
-                                }
-                                else -> Timber.tag("RESTORE").i("Skipping unexpected entry: ${entry.name}")
-                            }
-                            entry = tryOrNull { inputStream.nextEntry }
-                        }
-                    }
-                } ?: run {
-                    Timber.tag("RESTORE").e("Could not open input stream for uri: $uri")
-                    return@launch
-                }
-
-                if (!foundDb && !foundSettings) {
-                    Timber.tag("RESTORE").w("No expected entries found in archive")
-                    kotlinx.coroutines.withContext(Dispatchers.Main) {
-                        Toast.makeText(context, R.string.restore_failed, Toast.LENGTH_SHORT).show()
-                    }
-                    return@launch
-                }
-
-                var backupDbVersion = -1
-                var currentDbVersion = -1
-                if (foundDb) {
-                    // Read backup DB version using raw SQLite (no Room involvement)
-                    backupDbVersion = InternalDatabase.readDatabaseVersion(restoreDbPath)
-                    if (backupDbVersion <= 0) {
-                        Timber.tag("RESTORE").e("Cannot read backup database version")
-                        kotlinx.coroutines.withContext(Dispatchers.Main) {
-                            Toast.makeText(context, R.string.restore_database_incompatible, Toast.LENGTH_LONG).show()
-                        }
-                        return@launch
-                    }
-                    // Read current database version dynamically — this matches whatever Room
-                    // annotation says, even when the schema version changes in future builds.
-                    currentDbVersion = database.openHelper.writableDatabase.version
-                    if (backupDbVersion > currentDbVersion) {
-                        Timber.tag("RESTORE").w(
-                            "Backup DB version $backupDbVersion > current $currentDbVersion, incompatible"
-                        )
-                        kotlinx.coroutines.withContext(Dispatchers.Main) {
-                            Toast.makeText(context, R.string.restore_database_incompatible, Toast.LENGTH_LONG).show()
-                        }
-                        return@launch
+            when (restoreFromUri(appContext, uri, clearAuthData = clearAuthData, restartAppOnSuccess = true)) {
+                RestoreResult.Success -> Unit
+                RestoreResult.IncompatibleDatabase -> {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(appContext, R.string.restore_database_incompatible, Toast.LENGTH_LONG).show()
                     }
                 }
-
-                // === Proceed with restore ===
-
-                // 1. Stop service first — ensures no pending DB writes during swap
-                context.stopService(Intent(context, MusicService::class.java))
-                try {
-                    kotlinx.coroutines.withTimeout(5000) {
-                        MusicService.shutdownDeferred.await()
+                RestoreResult.Failed -> {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(appContext, R.string.restore_failed, Toast.LENGTH_SHORT).show()
                     }
-                } catch (e: Exception) {
-                    Timber.e(e, "Timeout waiting for MusicService to shutdown")
-                }
-
-                // 2. Close the database — all operations should be done by now
-                database.close()
-
-                // 3. Swap DB files — staged copy to avoid corrupting the live DB
-                var dbSwapSucceeded = true
-                if (foundDb) {
-                    try {
-                        val currentFile = File(currentDbPath)
-                        val stagedFile = File("$currentDbPath.restore_staged")
-                        val backupFile = File("$currentDbPath.restore_backup")
-
-                        stagedFile.delete()
-                        backupFile.delete()
-
-                        File(restoreDbPath).copyTo(stagedFile, overwrite = true)
-
-                        // Preserve current DB, promote staged, remove backup
-                        if (!currentFile.renameTo(backupFile)) {
-                            error("Failed to preserve current DB before restore")
-                        }
-                        if (!stagedFile.renameTo(currentFile)) {
-                            // Rollback: restore the original
-                            backupFile.renameTo(currentFile)
-                            error("Failed to promote restored DB")
-                        }
-                        backupFile.delete()
-
-                        // Delete stale WAL/SHM so the DB opens clean
-                        File("$currentDbPath-wal").delete()
-                        File("$currentDbPath-shm").delete()
-                    } catch (e: Exception) {
-                        Timber.e(e, "Failed to swap DB files")
-                        dbSwapSucceeded = false
-                    }
-                }
-
-                if (dbSwapSucceeded) {
-                    if (foundSettings) {
-                        // If auth data needs clearing, strip auth keys from the temp file
-                        // before copying to actualSettings. This avoids issues with
-                        // DataStore's in-memory cache being stale after a raw file swap.
-                        if (clearAuthData) {
-                            runCatching {
-                                // Open a temporary DataStore for the staged settings file
-                                // to remove auth keys before promoting it to the live path.
-                                val settingsBaseName = SETTINGS_FILENAME.removeSuffix(".preferences_pb")
-                                val stageSettings = File(
-                                    context.filesDir,
-                                    "datastore/${settingsBaseName}.stage.preferences_pb",
-                                )
-                                stageSettings.delete()
-                                tempSettings.copyTo(stageSettings, overwrite = true)
-
-                                val stageDataStore =
-                                    androidx.datastore.preferences.core.PreferenceDataStoreFactory.create {
-                                        stageSettings
-                                    }
-                                kotlinx.coroutines.runBlocking {
-                                    stageDataStore.edit { prefs ->
-                                        prefs.remove(InnerTubeCookieKey)
-                                        prefs.remove(VisitorDataKey)
-                                        prefs.remove(DataSyncIdKey)
-                                    }
-                                }
-
-                                val actualSettings = File(
-                                    context.filesDir,
-                                    "datastore/$SETTINGS_FILENAME",
-                                )
-                                stageSettings.copyTo(actualSettings, overwrite = true)
-                                stageSettings.delete()
-                            }.onFailure {
-                                Timber.tag("RESTORE").e(it, "Failed to clear auth from restored settings")
-                                kotlinx.coroutines.withContext(Dispatchers.Main) {
-                                    Toast.makeText(context, R.string.restore_failed, Toast.LENGTH_SHORT).show()
-                                }
-                                return@launch
-                            }
-                        } else {
-                            val actualSettings = File(
-                                context.filesDir,
-                                "datastore/$SETTINGS_FILENAME",
-                            )
-                            tempSettings.copyTo(actualSettings, overwrite = true)
-                        }
-                    }
-
-                    context.filesDir.resolve(PERSISTENT_QUEUE_FILE).delete()
-                    context.filesDir.resolve(PERSISTENT_AUTOMIX_FILE).delete()
-                    context.filesDir.resolve(PERSISTENT_PLAYER_STATE_FILE).delete()
-
-                    // 4. Restart — Room will open the swapped DB and run migrations if needed
-                    val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-                    }
-                    context.startActivity(intent)
-                    Runtime.getRuntime().exit(0)
-                } else {
-                    kotlinx.coroutines.withContext(Dispatchers.Main) {
-                        Toast.makeText(context, R.string.restore_failed, Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }.onFailure {
-                reportException(it)
-                Timber.tag("RESTORE").e(it, "Restore failed unexpectedly")
-                kotlinx.coroutines.withContext(Dispatchers.Main) {
-                    Toast.makeText(context, R.string.restore_failed, Toast.LENGTH_SHORT).show()
                 }
             }
-
-            File(restoreDbPath).delete()
-            File("$restoreDbPath-wal").delete()
-            File("$restoreDbPath-shm").delete()
-            tempSettings.delete()
         }
     }
 
-    fun previewBackup(context: Context, uri: Uri): BackupPreviewInfo {
-        return runCatching {
-            context.applicationContext.contentResolver.openInputStream(uri)?.use { raw ->
+    internal suspend fun restoreFromUri(
+        context: Context,
+        uri: Uri,
+        clearAuthData: Boolean = false,
+        restartAppOnSuccess: Boolean = true,
+        hooks: RestoreTransactionHooks = RestoreTransactionHooks(),
+    ): RestoreResult = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        val stagingDir = File(appContext.cacheDir, "sargam_restore_${UUID.randomUUID()}")
+        stagingDir.mkdirs()
+        val restoreDbFile = File(stagingDir, InternalDatabase.DB_NAME)
+        val tempSettingsFile = File(stagingDir, SETTINGS_FILENAME)
+
+        var stagedDbFile: File? = null
+        var backupDbFile: File? = null
+        var backupWalFile: File? = null
+        var backupShmFile: File? = null
+        var currentDbFile: File? = null
+        var currentWalFile: File? = null
+        var currentShmFile: File? = null
+
+        var dbBackedUp = false
+        var walBackedUp = false
+        var shmBackedUp = false
+        var dbPromoted = false
+        var dbExistedBefore = false
+
+        var previousPreferences: Preferences? = null
+        var preferencesAttempted = false
+        var preferencesApplied = false
+
+        val backedUpPersistentFiles = mutableListOf<Pair<File, File>>()
+        var committed = false
+        var mutationsStarted = false
+
+        try {
+            Timber.tag("RESTORE").i("Starting secure restore (clearAuthData=$clearAuthData)")
+
+            val currentDbPath = database.openHelper.writableDatabase.path
+            if (currentDbPath == null) {
+                Timber.tag("RESTORE").e("Database path is null, cannot restore")
+                return@withContext RestoreResult.Failed
+            }
+
+            var foundDb = false
+            var foundSettings = false
+
+            appContext.contentResolver.openInputStream(uri)?.use { raw ->
                 raw.zipInputStream().use { inputStream ->
                     var entry = tryOrNull { inputStream.nextEntry }
                     while (entry != null) {
-                        if (entry.name == SETTINGS_FILENAME) {
-                            val bytes = inputStream.readBytes()
-                            val content = bytes.decodeToString(throwOnInvalidSequence = false)
-
-                            // Check for auth data (SAPISID cookie indicates logged in)
-                            val hasAuthData = content.contains("SAPISID=")
-
-                            // Extract cookie string from backup
-                            val cookie = if (hasAuthData) {
-                                extractCookieFromPrefs(content)
-                            } else null
-
-                            val accountName = if (hasAuthData) {
-                                extractAccountNameFromPrefs(content) ?: "YouTube Account"
-                            } else null
-
-                            return BackupPreviewInfo(
-                                hasAuthData = hasAuthData,
-                                accountName = accountName,
-                                accountEmail = null,
-                                accountImageUrl = null,
-                                cookie = cookie,
-                            )
+                        Timber.tag("RESTORE").i("Found zip entry: ${entry.name}")
+                        when (entry.name) {
+                            SETTINGS_FILENAME -> {
+                                foundSettings = true
+                                FileOutputStream(tempSettingsFile).use { out ->
+                                    inputStream.copyTo(out)
+                                }
+                            }
+                            InternalDatabase.DB_NAME -> {
+                                foundDb = true
+                                FileOutputStream(restoreDbFile).use { out ->
+                                    inputStream.copyTo(out)
+                                }
+                            }
+                            "${InternalDatabase.DB_NAME}-wal" -> {
+                                // Skip WAL — live WAL/SHM are handled safely below and replaced DB starts clean
+                            }
+                            "${InternalDatabase.DB_NAME}-shm" -> {
+                                // Skip SHM — live WAL/SHM are handled safely below and replaced DB starts clean
+                            }
+                            else -> Timber.tag("RESTORE").i("Skipping unexpected entry: ${entry.name}")
                         }
                         entry = tryOrNull { inputStream.nextEntry }
                     }
                 }
+            } ?: run {
+                Timber.tag("RESTORE").e("Could not open backup input stream")
+                return@withContext RestoreResult.Failed
             }
-            BackupPreviewInfo()
-        }.getOrElse {
-            Timber.tag("BACKUP_PREVIEW").e(it, "Failed to preview backup")
-            BackupPreviewInfo()
-        }
-    }
 
-    private fun extractAccountNameFromPrefs(content: String): String? {
-        val sessionPattern = Regex("""(?:SESSION_INDEX|sessionIndex|session)_?\s*["':]*\s*(\d+)""")
-        val index = sessionPattern.find(content)?.groupValues?.getOrNull(1)
-        return if (index != null) "Account #$index" else null
-    }
-
-    private fun extractCookieFromPrefs(content: String): String? {
-        // Find innerTubeCookie key and extract the cookie value.
-        // The proto format has the key followed by type markers and then the string value.
-        val keyMarker = "innerTubeCookie"
-        val keyIndex = content.indexOf(keyMarker)
-        if (keyIndex == -1) return null
-
-        val afterKey = content.substring(keyIndex + keyMarker.length)
-
-        // Cookie starts after some proto markers and contains semicolon-separated values.
-        // Look for the first cookie key pattern like "__Secure-" or "HSID=" etc.
-        val cookiePatterns = listOf("__Secure-", "HSID=", "SSID=", "SID=", "SAPISID=")
-        var cookieStart = -1
-        for (pattern in cookiePatterns) {
-            val idx = afterKey.indexOf(pattern)
-            if (idx != -1 && (cookieStart == -1 || idx < cookieStart)) {
-                cookieStart = idx
+            if (!foundDb && !foundSettings) {
+                Timber.tag("RESTORE").w("No expected entries found in archive")
+                return@withContext RestoreResult.Failed
             }
-        }
-        if (cookieStart == -1) return null
 
-        // Find the end of the cookie (next control character or next key).
-        val cookieContent = afterKey.substring(cookieStart)
-        val cookieEnd = cookieContent.indexOfFirst {
-            it.code < 32 && it != '\t' && it != '\n' && it != '\r'
-        }
+            // Parse and sanitize settings before touching MusicService, database, or live DataStore.
+            val sanitizedImport = if (foundSettings) {
+                BackupPreferencesSanitizer.readAndSanitizeImportedPreferences(tempSettingsFile)
+            } else {
+                null
+            }
 
-        val rawCookie = if (cookieEnd > 0) {
-            cookieContent.substring(0, cookieEnd)
-        } else {
-            cookieContent.take(5000) // Reasonable max length
-        }
-        // Remove any control characters (newlines, etc.) that are invalid in HTTP headers.
-        return rawCookie.replace(Regex("[\\x00-\\x1F\\x7F]"), "").trim()
-    }
-
-    suspend fun fetchAccountInfoFromBackup(cookie: String): BackupPreviewInfo? {
-        return runCatching {
-            // Parse cookie to get SAPISID for auth header
-            val cookieMap = parseCookieString(cookie)
-            val sapisid = cookieMap["SAPISID"] ?: return@runCatching null
-
-            // Generate SAPISIDHASH auth header
-            val origin = "https://music.youtube.com"
-            val currentTime = System.currentTimeMillis() / 1000
-            val sapisidHash = sha1("$currentTime $sapisid $origin")
-            val authHeader = "SAPISIDHASH ${currentTime}_$sapisidHash"
-
-            val client = OkHttpClient()
-            val requestBody = """{"context":{"client":{"clientName":"WEB_REMIX","clientVersion":"1.20240101.01.00"}}}"""
-                .toRequestBody("application/json".toMediaType())
-
-            val request = Request.Builder()
-                .url("https://music.youtube.com/youtubei/v1/account/account_menu?prettyPrint=false")
-                .post(requestBody)
-                .header("Cookie", cookie)
-                .header("Authorization", authHeader)
-                .header("Origin", origin)
-                .header("Referer", "$origin/")
-                .header("X-Origin", origin)
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                .build()
-
-            val response = client.newCall(request).execute()
-            val responseBody = response.body?.string() ?: return@runCatching null
-
-            // Parse the JSON response
-            val json = Json { ignoreUnknownKeys = true }
-            val jsonResponse = json.parseToJsonElement(responseBody).jsonObject
-
-            // Navigate to activeAccountHeaderRenderer
-            val header = jsonResponse["actions"]
-                ?.jsonArray?.getOrNull(0)
-                ?.jsonObject?.get("openPopupAction")
-                ?.jsonObject?.get("popup")
-                ?.jsonObject?.get("multiPageMenuRenderer")
-                ?.jsonObject?.get("header")
-                ?.jsonObject?.get("activeAccountHeaderRenderer")
-                ?.jsonObject
-
-            if (header != null) {
-                val name = header["accountName"]
-                    ?.jsonObject?.get("runs")
-                    ?.jsonArray?.getOrNull(0)
-                    ?.jsonObject?.get("text")
-                    ?.jsonPrimitive?.content
-
-                val email = header["email"]
-                    ?.jsonObject?.get("runs")
-                    ?.jsonArray?.getOrNull(0)
-                    ?.jsonObject?.get("text")
-                    ?.jsonPrimitive?.content
-
-                val thumbnailUrl = header["accountPhoto"]
-                    ?.jsonObject?.get("thumbnails")
-                    ?.jsonArray?.getOrNull(0)
-                    ?.jsonObject?.get("url")
-                    ?.jsonPrimitive?.content
-
-                if (name != null) {
-                    BackupPreviewInfo(
-                        hasAuthData = true,
-                        accountName = name,
-                        accountEmail = email,
-                        accountImageUrl = thumbnailUrl,
-                        cookie = cookie,
+            if (foundDb) {
+                val backupDbVersion = InternalDatabase.readDatabaseVersion(restoreDbFile.absolutePath)
+                if (backupDbVersion <= 0) {
+                    Timber.tag("RESTORE").e("Cannot read backup database version")
+                    return@withContext RestoreResult.IncompatibleDatabase
+                }
+                val currentDbVersion = database.openHelper.writableDatabase.version
+                if (backupDbVersion > currentDbVersion) {
+                    Timber.tag("RESTORE").w(
+                        "Backup DB version $backupDbVersion > current $currentDbVersion, incompatible",
                     )
-                } else null
-            } else null
-        }.getOrElse {
-            Timber.tag("BACKUP_PREVIEW").e(it, "Failed to fetch account info from backup")
-            null
+                    return@withContext RestoreResult.IncompatibleDatabase
+                }
+            }
+
+            // Capture live preferences snapshot & stage DB before mutating live stores.
+            if (sanitizedImport != null) {
+                previousPreferences = appContext.dataStore.data.first()
+            }
+
+            if (foundDb) {
+                currentDbFile = File(currentDbPath)
+                currentWalFile = File("$currentDbPath-wal")
+                currentShmFile = File("$currentDbPath-shm")
+                stagedDbFile = File("$currentDbPath.restore_staged")
+                backupDbFile = File("$currentDbPath.restore_backup")
+                backupWalFile = File("$currentDbPath-wal.restore_backup")
+                backupShmFile = File("$currentDbPath-shm.restore_backup")
+
+                stagedDbFile.delete()
+                backupDbFile.delete()
+                backupWalFile.delete()
+                backupShmFile.delete()
+
+                restoreDbFile.copyTo(stagedDbFile, overwrite = true)
+            }
+
+            // Stop playback service first — ensures no pending DB writes during swap.
+            appContext.stopService(Intent(appContext, MusicService::class.java))
+            try {
+                withTimeout(5000) {
+                    MusicService.shutdownDeferred.await()
+                }
+            } catch (e: Exception) {
+                Timber.e(e, "Timeout waiting for MusicService to shutdown")
+            }
+
+            mutationsStarted = true
+
+            if (foundDb) {
+                val liveDb = currentDbFile!!
+                val liveWal = currentWalFile!!
+                val liveShm = currentShmFile!!
+                val stagedDb = stagedDbFile!!
+                val backupDb = backupDbFile!!
+                val backupWal = backupWalFile!!
+                val backupShm = backupShmFile!!
+
+                runCatching { database.checkpoint() }
+                database.close()
+                runCatching { database.openHelper.close() }
+                hooks.onDatabaseClosed()
+
+                dbExistedBefore = liveDb.exists()
+                if (dbExistedBefore) {
+                    moveFileOrThrow(liveDb, backupDb, "Failed to preserve current DB before restore")
+                    dbBackedUp = true
+                }
+                if (liveWal.exists()) {
+                    moveFileOrThrow(liveWal, backupWal, "Failed to preserve current DB WAL before restore")
+                    walBackedUp = true
+                }
+                if (liveShm.exists()) {
+                    moveFileOrThrow(liveShm, backupShm, "Failed to preserve current DB SHM before restore")
+                    shmBackedUp = true
+                }
+
+                hooks.promoteDatabase(stagedDb, liveDb)
+                dbPromoted = true
+
+                if (!liveDb.exists() || InternalDatabase.readDatabaseVersion(liveDb.absolutePath) <= 0) {
+                    error("Promoted database failed post-swap readability check")
+                }
+            }
+
+            if (sanitizedImport != null) {
+                preferencesAttempted = true
+                hooks.applyPreferences(
+                    appContext.dataStore,
+                    sanitizedImport.sanitizedPreferences,
+                    clearAuthData,
+                )
+                preferencesApplied = true
+                if (sanitizedImport.skippedSensitiveKeyNames.isNotEmpty()) {
+                    Timber.tag("RESTORE").i(
+                        "Skipped ${sanitizedImport.skippedSensitiveKeyNames.size} credential keys during restore",
+                    )
+                }
+            }
+
+            listOf(
+                PERSISTENT_QUEUE_FILE,
+                PERSISTENT_AUTOMIX_FILE,
+                PERSISTENT_PLAYER_STATE_FILE,
+            ).forEach { fileName ->
+                val original = appContext.filesDir.resolve(fileName)
+                if (original.exists()) {
+                    val backup = appContext.filesDir.resolve("$fileName.restore_backup")
+                    moveFileOrThrow(original, backup, "Failed to stage $fileName removal")
+                    backedUpPersistentFiles += original to backup
+                }
+            }
+
+            hooks.beforeCommit()
+
+            // Commit: all stores succeeded — discard rollback backups and staging files.
+            committed = true
+            backupDbFile?.delete()
+            backupWalFile?.delete()
+            backupShmFile?.delete()
+            stagedDbFile?.delete()
+            backedUpPersistentFiles.forEach { (_, backup) -> backup.delete() }
+            stagingDir.deleteRecursively()
+
+            if (restartAppOnSuccess) {
+                val intent = appContext.packageManager.getLaunchIntentForPackage(appContext.packageName)?.apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                }
+                if (intent != null) {
+                    appContext.startActivity(intent)
+                }
+                Runtime.getRuntime().exit(0)
+            }
+
+            RestoreResult.Success
+        } catch (e: Exception) {
+            reportException(e)
+            Timber.tag("RESTORE").e(e, "Restore failed unexpectedly")
+
+            if (mutationsStarted && !committed) {
+                var rollbackSucceeded = true
+
+                backedUpPersistentFiles.forEach { (original, backup) ->
+                    if (backup.exists()) {
+                        runCatching {
+                            moveFileOrThrow(backup, original, "Failed to restore ${original.name}")
+                        }.onFailure { rollbackError ->
+                            rollbackSucceeded = false
+                            reportException(rollbackError)
+                            Timber.tag("RESTORE").e(rollbackError, "Rollback failed for ${original.name}")
+                        }
+                    }
+                }
+
+                val snapshotToRestore = previousPreferences
+                if (snapshotToRestore != null && preferencesAttempted) {
+                    val needsPreferencesRollback =
+                        preferencesApplied ||
+                            runCatching {
+                                appContext.dataStore.data.first().asMap() != snapshotToRestore.asMap()
+                            }.getOrDefault(true)
+                    if (needsPreferencesRollback) {
+                        runCatching {
+                            hooks.rollbackPreferences(appContext.dataStore, snapshotToRestore)
+                        }.onFailure { rollbackError ->
+                            rollbackSucceeded = false
+                            reportException(rollbackError)
+                            Timber.tag("RESTORE").e(rollbackError, "Rollback failed for DataStore preferences")
+                        }
+                    }
+                }
+
+                val liveDb = currentDbFile
+                val liveWal = currentWalFile
+                val liveShm = currentShmFile
+                val backupDb = backupDbFile
+                val backupWal = backupWalFile
+                val backupShm = backupShmFile
+
+                if (liveDb != null && (dbBackedUp || dbPromoted || walBackedUp || shmBackedUp)) {
+                    if (liveWal != null && liveWal.exists() && !liveWal.delete()) {
+                        rollbackSucceeded = false
+                        Timber.tag("RESTORE").e("Failed to delete temporary restored WAL during rollback")
+                    }
+                    if (liveShm != null && liveShm.exists() && !liveShm.delete()) {
+                        rollbackSucceeded = false
+                        Timber.tag("RESTORE").e("Failed to delete temporary restored SHM during rollback")
+                    }
+
+                    if (dbBackedUp && backupDb != null && backupDb.exists()) {
+                        runCatching {
+                            if (liveDb.exists() && !liveDb.delete()) {
+                                error("Failed to delete partially restored DB before rollback")
+                            }
+                            hooks.rollbackDatabase(backupDb, liveDb)
+                        }.onFailure { rollbackError ->
+                            rollbackSucceeded = false
+                            reportException(rollbackError)
+                            Timber.tag("RESTORE").e(rollbackError, "Rollback failed for database; backup preserved")
+                        }
+                    } else if (!dbExistedBefore && dbPromoted && liveDb.exists()) {
+                        if (!liveDb.delete()) {
+                            rollbackSucceeded = false
+                            Timber.tag("RESTORE").e("Failed to delete newly created DB during rollback")
+                        }
+                    }
+
+                    if (walBackedUp && backupWal != null && backupWal.exists() && liveWal != null) {
+                        runCatching {
+                            moveFileOrThrow(backupWal, liveWal, "Failed to restore DB WAL backup")
+                        }.onFailure { rollbackError ->
+                            rollbackSucceeded = false
+                            reportException(rollbackError)
+                            Timber.tag("RESTORE").e(rollbackError, "Rollback failed for DB WAL; backup preserved")
+                        }
+                    }
+
+                    if (shmBackedUp && backupShm != null && backupShm.exists() && liveShm != null) {
+                        runCatching {
+                            moveFileOrThrow(backupShm, liveShm, "Failed to restore DB SHM backup")
+                        }.onFailure { rollbackError ->
+                            rollbackSucceeded = false
+                            reportException(rollbackError)
+                            Timber.tag("RESTORE").e(rollbackError, "Rollback failed for DB SHM; backup preserved")
+                        }
+                    }
+                }
+
+                if (rollbackSucceeded) {
+                    Timber.tag("RESTORE").w("Restore failed; rolled back database and preferences cleanly")
+                } else {
+                    Timber.tag("RESTORE").e("Restore failed and rollback encountered errors; recovery backups preserved")
+                }
+            }
+
+            RestoreResult.Failed
+        } finally {
+            stagedDbFile?.delete()
+            stagingDir.deleteRecursively()
         }
     }
+
+    private fun moveFileOrThrow(
+        source: File,
+        destination: File,
+        errorMessage: String,
+    ) {
+        if (destination.exists() && !destination.delete()) {
+            error("$errorMessage (could not clear ${destination.name})")
+        }
+        if (!source.renameTo(destination)) {
+            error(errorMessage)
+        }
+    }
+
+    suspend fun previewBackup(context: Context, uri: Uri): BackupPreviewInfo =
+        withContext(Dispatchers.IO) {
+            val appContext = context.applicationContext
+            val stagingDir = File(appContext.cacheDir, "sargam_preview_${UUID.randomUUID()}")
+            stagingDir.mkdirs()
+            val tempSettingsFile = File(stagingDir, SETTINGS_FILENAME)
+
+            try {
+                var foundSettings = false
+                var foundDb = false
+
+                appContext.contentResolver.openInputStream(uri)?.use { raw ->
+                    raw.zipInputStream().use { inputStream ->
+                        var entry = tryOrNull { inputStream.nextEntry }
+                        while (entry != null) {
+                            when (entry.name) {
+                                SETTINGS_FILENAME -> {
+                                    foundSettings = true
+                                    FileOutputStream(tempSettingsFile).use { out ->
+                                        inputStream.copyTo(out)
+                                    }
+                                }
+                                InternalDatabase.DB_NAME -> {
+                                    foundDb = true
+                                }
+                            }
+                            entry = tryOrNull { inputStream.nextEntry }
+                        }
+                    }
+                }
+
+                val importResult =
+                    if (foundSettings && tempSettingsFile.exists()) {
+                        BackupPreferencesSanitizer.readAndSanitizeImportedPreferences(tempSettingsFile)
+                    } else {
+                        null
+                    }
+
+                BackupPreviewInfo(
+                    isValidBackup = foundSettings || foundDb,
+                    hasSettings = foundSettings,
+                    hasDatabase = foundDb,
+                    hasSkippedCredentials = importResult?.skippedSensitiveKeyNames?.isNotEmpty() == true,
+                    skippedCredentialCount = importResult?.skippedSensitiveKeyNames?.size ?: 0,
+                )
+            } catch (e: Exception) {
+                Timber.tag("BACKUP_PREVIEW").e(e, "Failed to preview backup")
+                BackupPreviewInfo()
+            } finally {
+                stagingDir.deleteRecursively()
+            }
+        }
 
     fun previewCsvFile(context: Context, uri: Uri): CsvImportState {
         val previewRows = mutableListOf<List<String>>()
@@ -527,7 +639,7 @@ class BackupRestoreViewModel @Inject constructor(
         columnMapping: CsvImportState,
         onProgress: (Int) -> Unit = {},
         onLogUpdate: (List<ConvertedSongLog>) -> Unit = {},
-    ): ArrayList<Song> = kotlinx.coroutines.withContext(Dispatchers.IO) {
+    ): ArrayList<Song> = withContext(Dispatchers.IO) {
         val songs = arrayListOf<Song>()
         val recentLogs = mutableListOf<ConvertedSongLog>()
 
