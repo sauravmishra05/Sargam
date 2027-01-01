@@ -47,7 +47,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults.Indicator
 import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -109,10 +108,12 @@ import com.metrolist.music.playback.ExoDownloadService
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.ui.component.DefaultDialog
 import com.metrolist.music.ui.component.DraggableScrollbar
-import com.metrolist.music.ui.component.EmptyPlaceholder
 import com.metrolist.music.ui.component.HideOnScrollFAB
 import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.component.LocalMenuState
+import com.metrolist.music.ui.component.SargamEmptyState
+import com.metrolist.music.ui.component.SargamTopAppBar
+import com.metrolist.music.ui.component.SargamTopBarIconButton
 import com.metrolist.music.ui.component.SongListItem
 import com.metrolist.music.ui.component.SortHeader
 import com.metrolist.music.ui.menu.AutoPlaylistMenu
@@ -359,20 +360,20 @@ fun AutoPlaylistScreen(
         }
 
     LaunchedEffect(Unit) {
-        println("[UPLOAD_DEBUG] AutoPlaylistScreen LaunchedEffect: playlistId=$playlistId, playlistType=$playlistType, ytmSync=$ytmSync")
+        Timber.tag("AutoPlaylist").d("LaunchedEffect: playlistType=%s, ytmSync=%s", playlistType, ytmSync)
         if (ytmSync) {
             withContext(Dispatchers.IO) {
                 if (playlistType == PlaylistType.LIKE) {
-                    println("[UPLOAD_DEBUG] AutoPlaylistScreen: Calling syncLikedSongs()")
+                    Timber.tag("AutoPlaylist").d("Calling syncLikedSongs()")
                     viewModel.syncLikedSongs()
                 }
                 if (playlistType == PlaylistType.UPLOADED) {
-                    println("[UPLOAD_DEBUG] AutoPlaylistScreen: Calling syncUploadedSongs()")
+                    Timber.tag("AutoPlaylist").d("Calling syncUploadedSongs()")
                     viewModel.syncUploadedSongs()
                 }
             }
         } else {
-            println("[UPLOAD_DEBUG] AutoPlaylistScreen: ytmSync is false, not syncing")
+            Timber.tag("AutoPlaylist").d("ytmSync is false, not syncing")
         }
     }
 
@@ -541,9 +542,9 @@ fun AutoPlaylistScreen(
             if (songs != null) {
                 if (songs!!.isEmpty()) {
                     item(key = "empty_placeholder") {
-                        EmptyPlaceholder(
+                        SargamEmptyState(
                             icon = R.drawable.music_note,
-                            text = stringResource(R.string.playlist_is_empty),
+                            title = stringResource(R.string.playlist_is_empty),
                         )
                     }
                 } else {
@@ -738,7 +739,7 @@ fun AutoPlaylistScreen(
             }
         }
 
-        TopAppBar(
+        SargamTopAppBar(
             title = {
                 when {
                     inSelectMode -> {
@@ -785,7 +786,7 @@ fun AutoPlaylistScreen(
                 }
             },
             navigationIcon = {
-                IconButton(
+                SargamTopBarIconButton(
                     onClick = {
                         when {
                             isSearching -> {
@@ -814,7 +815,7 @@ fun AutoPlaylistScreen(
                             painterResource(
                                 if (inSelectMode) R.drawable.close else R.drawable.arrow_back,
                             ),
-                        contentDescription = null,
+                        contentDescription = stringResource(if (inSelectMode) R.string.close else R.string.cd_back),
                     )
                 }
             },
@@ -831,7 +832,7 @@ fun AutoPlaylistScreen(
                             }
                         },
                     )
-                    IconButton(
+                    SargamTopBarIconButton(
                         enabled = selection.isNotEmpty(),
                         onClick = {
                             menuState.show {
@@ -846,16 +847,16 @@ fun AutoPlaylistScreen(
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.more_vert),
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.more_options),
                         )
                     }
                 } else if (!isSearching) {
-                    IconButton(
+                    SargamTopBarIconButton(
                         onClick = { isSearching = true },
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.search),
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.search),
                         )
                     }
                 }

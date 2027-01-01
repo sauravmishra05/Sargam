@@ -5,9 +5,11 @@ import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
@@ -15,6 +17,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import timber.log.Timber
+import java.io.ByteArrayInputStream
 import java.io.File
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
@@ -92,6 +95,9 @@ class CipherWebView private constructor(
     var usingHardcodedMode: Boolean = false
         private set
 
+    @Volatile
+    private var allowedPlayerJsCanonicalPath: String? = null
+
     init {
         Timber.tag(TAG).d("Initializing CipherWebView...")
         Timber.tag(TAG).d("  sigInfo: name=${sigInfo?.name}, constantArg=${sigInfo?.constantArg}, hardcoded=${sigInfo?.isHardcoded}")
@@ -100,9 +106,14 @@ class CipherWebView private constructor(
         val settings = webView.settings
         @Suppress("SetJavaScriptEnabled")
         settings.javaScriptEnabled = true
+        // Needed solely so <script src="player.js"> can load the prepared cipher script from cacheDir/cipher.
         settings.allowFileAccess = true
+        settings.allowContentAccess = false
         @Suppress("DEPRECATION")
-        settings.allowFileAccessFromFileURLs = true
+        settings.allowFileAccessFromFileURLs = false
+        @Suppress("DEPRECATION")
+        settings.allowUniversalAccessFromFileURLs = false
+        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         settings.blockNetworkLoads = true
 
         webView.addJavascriptInterface(this, JS_INTERFACE)
@@ -130,6 +141,27 @@ class CipherWebView private constructor(
         }
 
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView,
+                request: WebResourceRequest,
+            ): Boolean = true
+
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest,
+            ): WebResourceResponse? {
+                val url = request.url
+                if (url.scheme == "file") {
+                    val allowed = allowedPlayerJsCanonicalPath
+                    val requested = url.path?.let { runCatching { File(it).canonicalPath }.getOrNull() }
+                    if (allowed != null && requested == allowed) {
+                        return null
+                    }
+                }
+                Timber.tag(TAG).w("Blocked unauthorized WebView resource request: scheme=%s", url.scheme)
+                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+            }
+
             // API 26+ callback (never fires below 26; the withTimeout nets in create()/
             // deobfuscateSignature()/transformN() carry recovery on providers that don't
             // deliver it, e.g. Chromium-61-era WebViews).
@@ -181,6 +213,7 @@ class CipherWebView private constructor(
      */
     private fun loadPreparedPlayerJs(cacheDir: File) {
         usingHardcodedMode = sigInfo?.isHardcoded == true || nFuncInfo?.isHardcoded == true
+        allowedPlayerJsCanonicalPath = runCatching { File(cacheDir, "player.js").canonicalPath }.getOrNull()
 
         val html = buildDiscoveryHtml()
         Timber.tag(TAG).d("Discovery HTML built (${html.length} chars)")

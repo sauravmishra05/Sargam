@@ -5,7 +5,9 @@
 
 package com.metrolist.music.ui.screens.recognition
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,7 +16,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,7 +33,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
@@ -42,6 +43,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -57,8 +60,12 @@ import com.metrolist.music.R
 import com.metrolist.music.constants.ThumbnailCornerRadius
 import com.metrolist.music.db.entities.RecognitionHistory
 import com.metrolist.music.ui.component.DefaultDialog
-import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.component.LocalMenuState
+import com.metrolist.music.ui.component.SargamEmptyState
+import com.metrolist.music.ui.component.SargamTopAppBar
+import com.metrolist.music.ui.component.SargamTopBarIconButton
+import com.metrolist.music.ui.theme.liquidGlassCard
+import com.metrolist.music.ui.theme.pressScaleEffect
 import com.metrolist.music.ui.utils.backToMain
 import com.metrolist.music.utils.SearchRoutes
 import kotlinx.coroutines.Dispatchers
@@ -147,23 +154,15 @@ fun RecognitionHistoryScreen(navController: NavController) {
     }
 
     Scaffold(
+        containerColor = Color.Transparent,
         topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.recognition_history)) },
-                navigationIcon = {
-                    IconButton(
-                        onClick = { navController.navigateUp() },
-                        onLongClick = { navController.backToMain() },
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.arrow_back),
-                            contentDescription = null,
-                        )
-                    }
-                },
+            SargamTopAppBar(
+                title = stringResource(R.string.recognition_history),
+                onNavigateUp = { navController.navigateUp() },
+                onNavigateUpLongClick = { navController.backToMain() },
                 actions = {
                     if (historyItems.isNotEmpty()) {
-                        IconButton(onClick = { showClearDialog = true }) {
+                        SargamTopBarIconButton(onClick = { showClearDialog = true }) {
                             Icon(
                                 painter = painterResource(R.drawable.clear_all),
                                 contentDescription = stringResource(R.string.clear_recognition_history),
@@ -182,22 +181,10 @@ fun RecognitionHistoryScreen(navController: NavController) {
                         .padding(paddingValues),
                 contentAlignment = Alignment.Center,
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.history),
-                        contentDescription = null,
-                        modifier = Modifier.size(64.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text(
-                        text = "No recognition history",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                SargamEmptyState(
+                    icon = R.drawable.history,
+                    title = "No recognition history",
+                )
             }
         } else {
             LazyColumn(
@@ -238,18 +225,33 @@ private fun RecognitionHistoryItem(
     onDelete: () -> Unit,
 ) {
     val dateFormatter = remember { DateTimeFormatter.ofPattern("MMM dd, yyyy HH:mm") }
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val interactionSource = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(18.dp)
 
     Card(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-                .clickable { onClick() },
-        shape = RoundedCornerShape(ThumbnailCornerRadius),
-        colors =
-            CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-            ),
+                .padding(horizontal = 16.dp, vertical = 5.dp)
+                .heightIn(min = 68.dp)
+                .pressScaleEffect(
+                    targetScale = 0.985f,
+                    interactionSource = interactionSource,
+                )
+                .liquidGlassCard(
+                    shape = shape,
+                    elevation = 0.dp,
+                    isDark = isDark,
+                )
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
+                    onClick = onClick,
+                ),
+        shape = shape,
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
     ) {
         Row(
             modifier =
@@ -261,11 +263,11 @@ private fun RecognitionHistoryItem(
             // Album art
             AsyncImage(
                 model = item.coverArtUrl,
-                contentDescription = null,
+                contentDescription = item.title,
                 modifier =
                     Modifier
-                        .size(60.dp)
-                        .clip(RoundedCornerShape(ThumbnailCornerRadius)),
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(12.dp)),
                 contentScale = ContentScale.Crop,
             )
 

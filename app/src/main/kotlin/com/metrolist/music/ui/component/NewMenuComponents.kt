@@ -7,8 +7,10 @@ package com.metrolist.music.ui.component
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -23,9 +26,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,13 +39,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.metrolist.music.ui.theme.liquidGlassCard
+import com.metrolist.music.ui.theme.pressScaleEffect
 
-// Enhanced Action Button - Material 3 Expressive Design
+// Enhanced Action Button - Material 3 Expressive + Liquid Glass Design
 @Composable
 fun NewActionButton(
     icon: @Composable () -> Unit,
@@ -48,17 +56,23 @@ fun NewActionButton(
     onClick: @Composable () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    backgroundColor: Color = MaterialTheme.colorScheme.surfaceVariant,
+    backgroundColor: Color = Color.Unspecified,
     contentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val customBg = backgroundColor.takeIf { it != Color.Unspecified }
     val animatedBackground by animateColorAsState(
-        targetValue = if (enabled) backgroundColor else backgroundColor.copy(alpha = 0.5f),
+        targetValue = when {
+            customBg == null -> Color.Unspecified
+            enabled -> customBg
+            else -> customBg.copy(alpha = 0.5f)
+        },
         animationSpec = tween(200),
         label = "background",
     )
 
     val animatedContent by animateColorAsState(
-        targetValue = if (enabled) contentColor else contentColor.copy(alpha = 0.5f),
+        targetValue = if (enabled) contentColor else contentColor.copy(alpha = 0.45f),
         animationSpec = tween(200),
         label = "content",
     )
@@ -72,44 +86,65 @@ fun NewActionButton(
         }
     }
 
+    val interactionSource = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(18.dp)
+
     Card(
         modifier =
             modifier
-                .clickable(enabled = enabled) { performAction = true },
+                .heightIn(min = 68.dp)
+                .pressScaleEffect(
+                    enabled = enabled,
+                    targetScale = 0.94f,
+                    interactionSource = interactionSource,
+                )
+                .liquidGlassCard(
+                    shape = shape,
+                    backgroundColor = animatedBackground.takeIf { it != Color.Unspecified },
+                    elevation = 0.dp,
+                    isDark = isDark,
+                )
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
+                    enabled = enabled,
+                ) { performAction = true },
         colors =
             CardDefaults.cardColors(
-                containerColor = animatedBackground,
+                containerColor = Color.Transparent,
+                contentColor = animatedContent,
             ),
-        shape = RoundedCornerShape(16.dp),
-        elevation =
-            CardDefaults.cardElevation(),
+        shape = shape,
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Box(
-                modifier = Modifier.size(28.dp),
-                contentAlignment = Alignment.Center,
+        CompositionLocalProvider(LocalContentColor provides animatedContent) {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
             ) {
-                icon()
+                Box(
+                    modifier = Modifier.size(28.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    icon()
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = animatedContent,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.basicMarquee(),
+                )
             }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelMedium,
-                color = animatedContent,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.basicMarquee(),
-            )
         }
     }
 }
@@ -180,14 +215,7 @@ fun NewActionGrid(
                         onClick = action.onClick,
                         modifier = Modifier.weight(1f),
                         enabled = action.enabled,
-                        backgroundColor =
-                            if (action.backgroundColor !=
-                                Color.Unspecified
-                            ) {
-                                action.backgroundColor
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            },
+                        backgroundColor = action.backgroundColor,
                         contentColor =
                             if (action.contentColor !=
                                 Color.Unspecified

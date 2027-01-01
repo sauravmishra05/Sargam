@@ -578,4 +578,126 @@ class OpenRouterServiceTest {
         assertTrue(result.isFailure)
         assertEquals(2, attempts)
     }
+
+    @Test
+    fun `validateAndResolveBaseUrl accepts https and loopback http and rejects insecure remote or credentialed urls`() {
+        assertEquals(
+            "https://openrouter.ai/api/v1/chat/completions",
+            OpenRouterService.validateAndResolveBaseUrl(""),
+        )
+        assertEquals(
+            "https://openrouter.ai/api/v1/chat/completions",
+            OpenRouterService.validateAndResolveBaseUrl("https://openrouter.ai/api/v1/chat/completions"),
+        )
+        assertEquals(
+            "http://localhost:11434/v1/chat/completions",
+            OpenRouterService.validateAndResolveBaseUrl("http://localhost:11434/v1/chat/completions"),
+        )
+        assertEquals(
+            "http://127.0.0.1:8080/v1/chat/completions",
+            OpenRouterService.validateAndResolveBaseUrl("http://127.0.0.1:8080/v1/chat/completions"),
+        )
+
+        val rejected = listOf(
+            "http://evil.example/v1/chat/completions",
+            "file:///etc/passwd",
+            "https://user:pass@openrouter.ai/api/v1/chat/completions",
+            "not-a-valid-url",
+        )
+        for (url in rejected) {
+            var threw = false
+            try {
+                OpenRouterService.validateAndResolveBaseUrl(url)
+            } catch (_: IllegalArgumentException) {
+                threw = true
+            }
+            assertTrue("Expected IllegalArgumentException for $url", threw)
+        }
+    }
+
+    @Test
+    fun `generateAiPlaylistSuggestions and translate reject insecure remote baseUrl before sending Authorization`() = runBlocking {
+        var networkCalled = false
+        setMockInterceptor { chain ->
+            networkCalled = true
+            createJsonResponse(chain, 200, "{}")
+        }
+
+        val suggestionResult = OpenRouterService.generateAiPlaylistSuggestions(
+            prompt = "chill",
+            apiKey = "sk-or-v1-supersecret123456",
+            baseUrl = "http://insecure.example.com/v1/chat/completions",
+        )
+        assertTrue(suggestionResult.isFailure)
+        assertFalse("HTTP client must not be invoked for insecure remote baseUrl", networkCalled)
+
+        val translateResult = OpenRouterService.translate(
+            text = "Hello",
+            targetLanguage = "es",
+            apiKey = "sk-or-v1-supersecret123456",
+            baseUrl = "http://insecure.example.com/v1/chat/completions",
+            model = "google/gemini-2.5-flash-lite",
+            mode = "Literal",
+        )
+        assertTrue(translateResult.isFailure)
+        assertFalse("HTTP client must not be invoked for insecure remote baseUrl", networkCalled)
+    }
+
+    @Test
+    fun `generateAiPlaylistSuggestions redacts leaked API key from HTTP error response`() = runBlocking {
+        val leakedKey = "sk-or-v1-secretkeyvalue99887766"
+        val errorJson = """{"error": {"message": "Invalid credentials for Bearer $leakedKey and $leakedKey"}}"""
+        setMockInterceptor { chain -> createJsonResponse(chain, 401, errorJson) }
+
+        val result = OpenRouterService.generateAiPlaylistSuggestions("relaxing", leakedKey)
+
+        assertTrue(result.isFailure)
+        val message = result.exceptionOrNull()?.message.orEmpty()
+        assertFalse("Error message leaked API key: $message", message.contains(leakedKey))
+        assertTrue(message.contains("[REDACTED"))
+    }
+
+    @Test
+    fun `generateAiPlaylistSuggestions safely escapes control characters in prompt and model`() = runBlocking {
+        var capturedBody = ""
+        val jsonBody = """
+            {
+                "choices": [{
+                    "finish_reason": "stop",
+                    "message": {
+                        "content": "[{\"title\": \"Song 1\", \"artist\": \"Artist 1\"}]"
+                    }
+                }]
+            }
+        """.trimIndent()
+
+        setMockInterceptor { chain ->
+            val buffer = okio.Buffer()
+            chain.request().body!!.writeTo(buffer)
+            capturedBody = buffer.readUtf8()
+            createJsonResponse(chain, 200, jsonBody)
+        }
+
+        val result = OpenRouterService.generateAiPlaylistSuggestions(
+            prompt = "line1\r\nline2\t\"quoted\"\\slash",
+            apiKey = "fake_key",
+            model = "custom\"model\tname",
+        )
+
+        assertTrue(result.isSuccess)
+        val parsed = StructuralJsonParser(capturedBody).parseValue()
+        assertTrue(parsed is JsonNode.Obj)
+    }
+
+    @Test
+    fun `sanitizeErrorMessage redacts OpenRouter DeepL and Bearer credentials`() {
+        val sanitized = OpenRouterService.sanitizeErrorMessage(
+            "Failed with Bearer my.secret.token and DeepL-Auth-Key abcd1234-5678-90ab-cdef:fx and sk-proj-1234567890",
+        ).orEmpty()
+
+        assertFalse(sanitized.contains("my.secret.token"))
+        assertFalse(sanitized.contains("abcd1234-5678-90ab-cdef:fx"))
+        assertFalse(sanitized.contains("sk-proj-1234567890"))
+    }
 }
+

@@ -6,18 +6,28 @@
 package com.metrolist.music.ui.screens.settings
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -26,7 +36,16 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.font.FontWeight
+import com.metrolist.music.ui.component.SargamGlassSheetDefaults
+import com.metrolist.music.ui.component.SargamTopAppBar
+import com.metrolist.music.ui.theme.SargamAquaGlow
+import com.metrolist.music.ui.theme.SargamEmeraldAccent
+import com.metrolist.music.ui.theme.liquidGlassCard
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,6 +66,7 @@ import coil3.annotation.DelicateCoilApi
 import coil3.annotation.ExperimentalCoilApi
 import coil3.imageLoader
 import com.metrolist.music.LocalDatabase
+import com.metrolist.music.LocalDownloadUtil
 import com.metrolist.music.LocalPlayerAwareWindowInsets
 import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
@@ -77,9 +97,19 @@ fun StorageSettings(
 ) {
     val context = LocalContext.current
     val database = LocalDatabase.current
-    val imageDiskCache = context.imageLoader.diskCache ?: return
-    val playerCache = LocalPlayerConnection.current?.service?.playerCache ?: return
-    val downloadCache = LocalPlayerConnection.current?.service?.downloadCache ?: return
+    val downloadUtil = LocalDownloadUtil.current
+    val imageDiskCache = context.imageLoader.diskCache
+    val service = LocalPlayerConnection.current?.service
+    val playerCache = service?.playerCache
+    val downloadCache = service?.downloadCache
+    val cacheAvailability =
+        remember(imageDiskCache, playerCache, downloadCache) {
+            resolveStorageCacheAvailability(
+                hasImageDiskCache = imageDiskCache != null,
+                hasPlayerCache = playerCache != null,
+                hasDownloadCache = downloadCache != null,
+            )
+        }
 
     val coroutineScope = rememberCoroutineScope()
     val songCacheString = stringResource(R.string.song_cache).lowercase()
@@ -104,69 +134,84 @@ fun StorageSettings(
     // State for the confirmation dialog
     var showCacheWarningDialog by remember { mutableStateOf(false) }
     var cacheType by remember { mutableStateOf("") }
-    var cacheUsage by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+    var cacheUsage by remember { mutableLongStateOf(0L) }
     var onConfirmAction by remember { mutableStateOf<() -> Unit>({}) }
 
     var imageCacheSize by remember {
-        androidx.compose.runtime.mutableLongStateOf(imageDiskCache.size)
+        mutableLongStateOf(tryOrNull { imageDiskCache?.size } ?: 0L)
     }
     var playerCacheSize by remember {
-        androidx.compose.runtime.mutableLongStateOf(tryOrNull { playerCache.cacheSpace } ?: 0)
+        mutableLongStateOf(tryOrNull { playerCache?.cacheSpace } ?: 0L)
     }
     var downloadCacheSize by remember {
-        mutableLongStateOf(tryOrNull { downloadCache.cacheSpace } ?: 0)
+        mutableLongStateOf(tryOrNull { downloadCache?.cacheSpace } ?: 0L)
     }
     val imageCacheProgress by animateFloatAsState(
         targetValue =
-            (imageCacheSize.toFloat() / (maxImageCacheSize * 1024 * 1024L)).coerceIn(
-                0f,
-                1f,
-            ),
+            if (maxImageCacheSize > 0) {
+                (imageCacheSize.toFloat() / (maxImageCacheSize * 1024 * 1024L)).coerceIn(0f, 1f)
+            } else {
+                0f
+            },
         label = "imageCacheProgress",
     )
     val playerCacheProgress by animateFloatAsState(
         targetValue =
-            (playerCacheSize.toFloat() / (maxSongCacheSize * 1024 * 1024L)).coerceIn(
-                0f,
-                1f,
-            ),
+            if (maxSongCacheSize > 0) {
+                (playerCacheSize.toFloat() / (maxSongCacheSize * 1024 * 1024L)).coerceIn(0f, 1f)
+            } else {
+                0f
+            },
         label = "playerCacheProgress",
     )
 
-    LaunchedEffect(maxImageCacheSize) {
+    LaunchedEffect(maxImageCacheSize, imageDiskCache) {
         SingletonImageLoader.reset()
-        if (maxImageCacheSize == 0) {
+        if (maxImageCacheSize == 0 && imageDiskCache != null) {
             coroutineScope.launch(Dispatchers.IO) {
-                imageDiskCache.clear()
+                tryOrNull { imageDiskCache.clear() }
             }
         }
     }
     LaunchedEffect(maxSongCacheSize) {
         if (maxSongCacheSize == 0) {
             coroutineScope.launch(Dispatchers.IO) {
-                playerCache.keys.forEach { key ->
-                    playerCache.removeResource(key)
-                }
+                downloadUtil.clearPlayerCacheForCurrentUser()
             }
         }
     }
 
     LaunchedEffect(imageDiskCache) {
+        val cache = imageDiskCache
+        if (cache == null) {
+            imageCacheSize = 0L
+            return@LaunchedEffect
+        }
         while (isActive) {
             delay(500)
-            imageCacheSize = imageDiskCache.size
+            imageCacheSize = tryOrNull { cache.size } ?: 0L
         }
     }
     LaunchedEffect(playerCache) {
+        val cache = playerCache
+        if (cache == null) {
+            playerCacheSize = 0L
+            return@LaunchedEffect
+        }
         while (isActive) {
             delay(500)
-            playerCacheSize = tryOrNull { playerCache.cacheSpace } ?: 0
+            playerCacheSize = tryOrNull { cache.cacheSpace } ?: 0L
         }
     }
     LaunchedEffect(downloadCache) {
+        val cache = downloadCache
+        if (cache == null) {
+            downloadCacheSize = 0L
+            return@LaunchedEffect
+        }
         while (isActive) {
             delay(500)
-            downloadCacheSize = tryOrNull { downloadCache.cacheSpace } ?: 0
+            downloadCacheSize = tryOrNull { cache.cacheSpace } ?: 0L
         }
     }
 
@@ -176,9 +221,7 @@ fun StorageSettings(
             onDismiss = { clearDownloads = false },
             onConfirm = {
                 coroutineScope.launch(Dispatchers.IO) {
-                    downloadCache.keys.forEach { key ->
-                        downloadCache.removeResource(key)
-                    }
+                    downloadUtil.clearCurrentUserDownloads()
                 }
                 clearDownloads = false
             },
@@ -194,9 +237,7 @@ fun StorageSettings(
             onDismiss = { clearCacheDialog = false },
             onConfirm = {
                 coroutineScope.launch(Dispatchers.IO) {
-                    playerCache.keys.forEach { key ->
-                        playerCache.removeResource(key)
-                    }
+                    downloadUtil.clearPlayerCacheForCurrentUser()
                 }
                 clearCacheDialog = false
             },
@@ -223,18 +264,21 @@ fun StorageSettings(
                         song.song.thumbnailUrl?.let { urlsToPreserve.add(it.encodeUtf8().sha256().hex()) }
                         song.album?.thumbnailUrl?.let { urlsToPreserve.add(it.encodeUtf8().sha256().hex()) }
                     }
-                    val directory = imageDiskCache.directory.toFile()
-                    if (directory.exists() && directory.isDirectory) {
-                        directory.listFiles()?.forEach { file ->
-                            if (file.isFile && !file.name.startsWith("journal")) {
-                                val isPreserved = urlsToPreserve.any { hash -> file.name.startsWith(hash) }
-                                if (!isPreserved) {
-                                    file.delete()
+                    val diskCache = imageDiskCache
+                    if (diskCache != null) {
+                        val directory = diskCache.directory.toFile()
+                        if (directory.exists() && directory.isDirectory) {
+                            directory.listFiles()?.forEach { file ->
+                                if (file.isFile && !file.name.startsWith("journal")) {
+                                    val isPreserved = urlsToPreserve.any { hash -> file.name.startsWith(hash) }
+                                    if (!isPreserved) {
+                                        file.delete()
+                                    }
                                 }
                             }
                         }
+                        tryOrNull { diskCache.clear() }
                     }
-                    imageDiskCache.clear()
                 }
                 clearImageCacheDialog = false
             },
@@ -249,6 +293,9 @@ fun StorageSettings(
     if (showCacheWarningDialog) {
         AlertDialog(
             onDismissRequest = { showCacheWarningDialog = false },
+            containerColor = SargamGlassSheetDefaults.containerColor(),
+            shape = RoundedCornerShape(28.dp),
+            tonalElevation = 0.dp,
             title = { Text(stringResource(R.string.cache_size_warning_title)) },
             text = {
                 Text(
@@ -296,6 +343,51 @@ fun StorageSettings(
                 ),
             ),
         )
+        StorageBreakdownCard(
+            downloadBytes = downloadCacheSize,
+            songCacheBytes = playerCacheSize,
+            imageCacheBytes = imageCacheSize,
+            canClearTemp = cacheAvailability.hasPlayerCache || cacheAvailability.hasImageDiskCache,
+            onClearTempCaches = {
+                cacheType = "$songCacheString & $imageCacheString"
+                cacheUsage = playerCacheSize + imageCacheSize
+                onConfirmAction = {
+                    coroutineScope.launch(Dispatchers.IO) {
+                        if (cacheAvailability.hasPlayerCache) {
+                            downloadUtil.clearPlayerCacheForCurrentUser()
+                        }
+                        if (cacheAvailability.hasImageDiskCache) {
+                            val urlsToPreserve = mutableSetOf<String>()
+                            val downloadedSongs =
+                                try {
+                                    database.downloadedSongsByNameAsc().first()
+                                } catch (_: Exception) {
+                                    emptyList()
+                                }
+                            downloadedSongs.forEach { song ->
+                                song.song.thumbnailUrl?.let { urlsToPreserve.add(it.encodeUtf8().sha256().hex()) }
+                                song.album?.thumbnailUrl?.let { urlsToPreserve.add(it.encodeUtf8().sha256().hex()) }
+                            }
+                            val diskCache = imageDiskCache
+                            if (diskCache != null) {
+                                val directory = diskCache.directory.toFile()
+                                if (directory.exists() && directory.isDirectory) {
+                                    directory.listFiles()?.forEach { file ->
+                                        if (file.isFile && !file.name.startsWith("journal")) {
+                                            val isPreserved = urlsToPreserve.any { hash -> file.name.startsWith(hash) }
+                                            if (!isPreserved) file.delete()
+                                        }
+                                    }
+                                }
+                                tryOrNull { diskCache.clear() }
+                            }
+                        }
+                    }
+                }
+                showCacheWarningDialog = true
+            },
+            modifier = Modifier.padding(top = 8.dp, bottom = 12.dp),
+        )
         Material3SettingsGroup(
             title = stringResource(R.string.storage),
             items =
@@ -304,7 +396,14 @@ fun StorageSettings(
                         icon = painterResource(R.drawable.storage),
                         title = { Text(stringResource(R.string.downloaded_songs)) },
                         description = {
-                            Text(text = Formatter.formatShortFileSize(context, downloadCacheSize))
+                            Text(
+                                text =
+                                    if (cacheAvailability.hasDownloadCache) {
+                                        Formatter.formatShortFileSize(context, downloadCacheSize)
+                                    } else {
+                                        stringResource(R.string.service_unavailable)
+                                    },
+                            )
                         },
                     ),
                     Material3SettingsItem(
@@ -348,6 +447,8 @@ fun StorageSettings(
                     description = {
                         val songCacheValues =
                             remember { listOf(0, 128, 256, 512, 1024, 2048, 4096, 8192, -1) }
+                        val songSliderIndex =
+                            songCacheValues.indexOf(maxSongCacheSize).let { if (it >= 0) it else 0 }
                         Column {
                             Text(
                                 text = when (maxSongCacheSize) {
@@ -357,58 +458,63 @@ fun StorageSettings(
                                 }
                             )
                             Slider(
-                                value = songCacheValues.indexOf(maxSongCacheSize).toFloat(),
+                                value = songSliderIndex.toFloat(),
                                 enabled = enableSongCache,
                                 onValueChange = {
-                                    val newValue = songCacheValues[it.roundToInt()]
+                                    val clampedIndex = it.roundToInt().coerceIn(0, songCacheValues.lastIndex)
+                                    val newValue = songCacheValues[clampedIndex]
                                     val newLimitInBytes = if (newValue == -1) {
                                         Long.MAX_VALUE
                                     } else {
                                         newValue * 1024 * 1024L
                                     }
 
-                                        if (newLimitInBytes < playerCacheSize) {
-                                            cacheUsage = playerCacheSize
-                                            cacheType = songCacheString
-                                            onConfirmAction = { onMaxSongCacheSizeChange(newValue) }
-                                            showCacheWarningDialog = true
-                                        } else {
-                                            onMaxSongCacheSizeChange(newValue)
-                                        }
-                                    },
-                                    steps = songCacheValues.size - 2,
-                                    valueRange = 0f..(songCacheValues.size - 1).toFloat(),
-                                )
-                                LinearProgressIndicator(
-                                    progress = { playerCacheProgress },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    strokeCap = StrokeCap.Round,
-                                )
-                                Spacer(modifier = Modifier.padding(2.dp))
-                                Text(
-                                    text =
-                                        if (maxSongCacheSize == -1) {
+                                    if (cacheAvailability.hasPlayerCache && newLimitInBytes < playerCacheSize) {
+                                        cacheUsage = playerCacheSize
+                                        cacheType = songCacheString
+                                        onConfirmAction = { onMaxSongCacheSizeChange(newValue) }
+                                        showCacheWarningDialog = true
+                                    } else {
+                                        onMaxSongCacheSizeChange(newValue)
+                                    }
+                                },
+                                steps = songCacheValues.size - 2,
+                                valueRange = 0f..(songCacheValues.size - 1).toFloat(),
+                            )
+                            LinearProgressIndicator(
+                                progress = { playerCacheProgress },
+                                modifier = Modifier.fillMaxWidth(),
+                                strokeCap = StrokeCap.Round,
+                            )
+                            Spacer(modifier = Modifier.padding(2.dp))
+                            Text(
+                                text =
+                                    when {
+                                        !cacheAvailability.hasPlayerCache ->
+                                            stringResource(R.string.service_unavailable)
+                                        maxSongCacheSize == -1 ->
                                             Formatter.formatShortFileSize(context, playerCacheSize)
-                                        } else {
+                                        else ->
                                             "${Formatter.formatShortFileSize(context, playerCacheSize)} / ${
-                                                Formatter.formatShortFileSize(context, 
+                                                Formatter.formatShortFileSize(
+                                                    context,
                                                     maxSongCacheSize * 1024 * 1024L,
                                                 )
                                             }"
-                                        },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                            }
-                        },
-                    ),
-                    Material3SettingsItem(
-                        icon = painterResource(R.drawable.clear_all),
-                        title = { Text(stringResource(R.string.clear_song_cache)) },
-                        onClick = {
-                            clearCacheDialog = true
-                        },
-                    ),
+                                    },
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    },
                 ),
+                Material3SettingsItem(
+                    icon = painterResource(R.drawable.clear_all),
+                    title = { Text(stringResource(R.string.clear_song_cache)) },
+                    onClick = {
+                        clearCacheDialog = true
+                    },
+                ),
+            ),
         )
 
         Material3SettingsGroup(
@@ -421,6 +527,8 @@ fun StorageSettings(
                         description = {
                             val imageCacheValues =
                                 remember { listOf(0, 128, 256, 512, 1024, 2048, 4096, 8192) }
+                            val imageSliderIndex =
+                                imageCacheValues.indexOf(maxImageCacheSize).let { if (it >= 0) it else 0 }
                             Column {
                                 Text(
                                     text =
@@ -430,12 +538,13 @@ fun StorageSettings(
                                         },
                                 )
                                 Slider(
-                                    value = imageCacheValues.indexOf(maxImageCacheSize).toFloat(),
+                                    value = imageSliderIndex.toFloat(),
                                     onValueChange = {
-                                        val newValue = imageCacheValues[it.roundToInt()]
+                                        val clampedIndex = it.roundToInt().coerceIn(0, imageCacheValues.lastIndex)
+                                        val newValue = imageCacheValues[clampedIndex]
                                         val newLimitInBytes = newValue * 1024 * 1024L
 
-                                        if (newLimitInBytes < imageCacheSize) {
+                                        if (cacheAvailability.hasImageDiskCache && newLimitInBytes < imageCacheSize) {
                                             cacheUsage = imageCacheSize
                                             cacheType = imageCacheString
                                             onConfirmAction = { onMaxImageCacheSizeChange(newValue) }
@@ -454,11 +563,17 @@ fun StorageSettings(
                                 )
                                 Spacer(modifier = Modifier.padding(2.dp))
                                 Text(
-                                    text = "${Formatter.formatShortFileSize(context, imageCacheSize)} / ${
-                                        Formatter.formatShortFileSize(context, 
-                                            maxImageCacheSize * 1024 * 1024L,
-                                        )
-                                    }",
+                                    text =
+                                        if (!cacheAvailability.hasImageDiskCache) {
+                                            stringResource(R.string.service_unavailable)
+                                        } else {
+                                            "${Formatter.formatShortFileSize(context, imageCacheSize)} / ${
+                                                Formatter.formatShortFileSize(
+                                                    context,
+                                                    maxImageCacheSize * 1024 * 1024L,
+                                                )
+                                            }"
+                                        },
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
                             }
@@ -467,26 +582,182 @@ fun StorageSettings(
                     Material3SettingsItem(
                         icon = painterResource(R.drawable.clear_all),
                         title = { Text(stringResource(R.string.clear_image_cache)) },
+                        enabled = cacheAvailability.hasImageDiskCache,
                         onClick = {
-                            clearImageCacheDialog = true
+                            if (cacheAvailability.hasImageDiskCache) {
+                                clearImageCacheDialog = true
+                            }
                         },
                     ),
                 ),
         )
     }
 
-    TopAppBar(
-        title = { Text(stringResource(R.string.storage)) },
-        navigationIcon = {
-            IconButton(
-                onClick = navController::navigateUp,
-                onLongClick = navController::backToMain,
-            ) {
-                Icon(
-                    painterResource(R.drawable.arrow_back),
-                    contentDescription = null,
-                )
-            }
-        },
+    SargamTopAppBar(
+        title = stringResource(R.string.storage),
+        onNavigateUp = navController::navigateUp,
+        onNavigateUpLongClick = navController::backToMain,
     )
 }
+
+internal data class StorageCacheAvailability(
+    val hasImageDiskCache: Boolean,
+    val hasPlayerCache: Boolean,
+    val hasDownloadCache: Boolean,
+    val showsScreenContent: Boolean = true,
+)
+
+internal fun resolveStorageCacheAvailability(
+    hasImageDiskCache: Boolean,
+    hasPlayerCache: Boolean,
+    hasDownloadCache: Boolean,
+): StorageCacheAvailability =
+    StorageCacheAvailability(
+        hasImageDiskCache = hasImageDiskCache,
+        hasPlayerCache = hasPlayerCache,
+        hasDownloadCache = hasDownloadCache,
+        showsScreenContent = true,
+    )
+
+@Composable
+private fun StorageBreakdownCard(
+    downloadBytes: Long,
+    songCacheBytes: Long,
+    imageCacheBytes: Long,
+    canClearTemp: Boolean,
+    onClearTempCaches: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val cardShape = RoundedCornerShape(24.dp)
+    val totalBytes = (downloadBytes + songCacheBytes + imageCacheBytes).coerceAtLeast(0L)
+    val safeTotal = totalBytes.coerceAtLeast(1L).toFloat()
+
+    val downloadColor = SargamEmeraldAccent
+    val songCacheColor = SargamAquaGlow
+    val imageCacheColor = MaterialTheme.colorScheme.tertiary
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .liquidGlassCard(shape = cardShape, elevation = 0.dp, isDark = isDark)
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            Column {
+                Text(
+                    text = stringResource(R.string.storage_total_used),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = Formatter.formatShortFileSize(context, totalBytes),
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        }
+
+        // Proportion bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(10.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+        ) {
+            if (downloadBytes > 0L) {
+                Box(
+                    modifier = Modifier
+                        .weight((downloadBytes / safeTotal).coerceAtLeast(0.02f))
+                        .fillMaxHeight()
+                        .background(downloadColor),
+                )
+            }
+            if (songCacheBytes > 0L) {
+                Box(
+                    modifier = Modifier
+                        .weight((songCacheBytes / safeTotal).coerceAtLeast(0.02f))
+                        .fillMaxHeight()
+                        .background(songCacheColor),
+                )
+            }
+            if (imageCacheBytes > 0L) {
+                Box(
+                    modifier = Modifier
+                        .weight((imageCacheBytes / safeTotal).coerceAtLeast(0.02f))
+                        .fillMaxHeight()
+                        .background(imageCacheColor),
+                )
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            StorageLegendRow(downloadColor, stringResource(R.string.storage_downloads_short), Formatter.formatShortFileSize(context, downloadBytes))
+            StorageLegendRow(songCacheColor, stringResource(R.string.storage_song_cache_short), Formatter.formatShortFileSize(context, songCacheBytes))
+            StorageLegendRow(imageCacheColor, stringResource(R.string.storage_image_cache_short), Formatter.formatShortFileSize(context, imageCacheBytes))
+        }
+
+        if (canClearTemp && (songCacheBytes + imageCacheBytes) > 0L) {
+            FilledTonalButton(
+                onClick = onClearTempCaches,
+                shape = CircleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.clear_all),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.storage_clear_temp_caches))
+            }
+        }
+    }
+}
+
+@Composable
+private fun StorageLegendRow(
+    color: androidx.compose.ui.graphics.Color,
+    label: String,
+    sizeText: String,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(color),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Text(
+            text = sizeText,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+    }
+}
+

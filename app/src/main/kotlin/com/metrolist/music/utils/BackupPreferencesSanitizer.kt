@@ -16,6 +16,12 @@ import com.metrolist.music.constants.AccountChannelHandleKey
 import com.metrolist.music.constants.AccountEmailKey
 import com.metrolist.music.constants.DataSyncIdKey
 import com.metrolist.music.constants.DeeplApiKey
+import com.metrolist.music.constants.FirebaseAuthEmailKey
+import com.metrolist.music.constants.FirebaseAuthIdTokenKey
+import com.metrolist.music.constants.FirebaseAuthProviderIdsKey
+import com.metrolist.music.constants.FirebaseAuthRefreshTokenKey
+import com.metrolist.music.constants.FirebaseAuthTokenExpiryKey
+import com.metrolist.music.constants.FirebaseAuthUidKey
 import com.metrolist.music.constants.InnerTubeCookieKey
 import com.metrolist.music.constants.LastFMSessionKey
 import com.metrolist.music.constants.ListenTogetherIsHostKey
@@ -70,6 +76,12 @@ internal object BackupPreferencesSanitizer {
         ListenTogetherUserIdKey.name,
         ListenTogetherIsHostKey.name,
         ListenTogetherSessionTimestampKey.name,
+        FirebaseAuthIdTokenKey.name,
+        FirebaseAuthRefreshTokenKey.name,
+        FirebaseAuthTokenExpiryKey.name,
+        FirebaseAuthUidKey.name,
+        FirebaseAuthEmailKey.name,
+        FirebaseAuthProviderIdsKey.name,
     )
 
     val YOUTUBE_AUTH_KEY_NAMES: Set<String> = setOf(
@@ -148,7 +160,10 @@ internal object BackupPreferencesSanitizer {
         val writtenPrefs = readPreferencesFile(destinationFile)
         val writtenMap = writtenPrefs.asMap()
         val leakedKeys = writtenMap.keys.filter { isSensitiveCredentialKey(it) }
-        if (leakedKeys.isNotEmpty()) {
+        val leakedEncryptedValues = writtenMap.values.any { value ->
+            value is String && SensitivePreferences.isEncryptedValue(value)
+        }
+        if (leakedKeys.isNotEmpty() || leakedEncryptedValues) {
             destinationFile.delete()
             error("Sanitized backup preferences verification failed: unexpected sensitive keys present")
         }
@@ -164,6 +179,55 @@ internal object BackupPreferencesSanitizer {
             excludedKeyNames = excludedKeys,
             retainedKeyCount = retainedMap.size,
         )
+    }
+
+    /**
+     * Atomically writes an exact (unsanitized) live [Preferences] snapshot to [destinationFile]
+     * for local crash-recovery rollback ONLY. Never export this file to user backups.
+     */
+    suspend fun writePreferencesSnapshotToFile(
+        snapshot: Preferences,
+        destinationFile: File,
+    ) {
+        val parent = destinationFile.parentFile
+        parent?.mkdirs()
+        val tempFile = File(parent, "tmp_${destinationFile.name}")
+        if (tempFile.exists() && !tempFile.delete()) {
+            error("Unable to reset temporary preferences recovery snapshot")
+        }
+
+        val entries = snapshot.asMap()
+        writeWithScopedDataStore(tempFile) { store ->
+            if (entries.isNotEmpty()) {
+                store.edit { prefs ->
+                    prefs.clear()
+                    entries.forEach { (key, value) ->
+                        prefs.putUnchecked(key, value)
+                    }
+                }
+            } else {
+                val sentinel = booleanPreferencesKey(EMPTY_WRITE_SENTINEL)
+                store.edit { prefs ->
+                    prefs.clear()
+                    prefs[sentinel] = true
+                }
+                store.edit { prefs ->
+                    prefs.remove(sentinel)
+                }
+            }
+        }
+
+        if (!tempFile.exists()) {
+            error("Preferences recovery snapshot file was not written")
+        }
+        if (destinationFile.exists() && !destinationFile.delete()) {
+            tempFile.delete()
+            error("Unable to replace existing preferences recovery snapshot")
+        }
+        if (!tempFile.renameTo(destinationFile)) {
+            tempFile.delete()
+            error("Unable to promote preferences recovery snapshot")
+        }
     }
 
     /**

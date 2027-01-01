@@ -1,0 +1,333 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedInOwner(uid) {
+      return request.auth != null &&
+        uid is string &&
+        uid.size() > 0 &&
+        uid.size() <= 128 &&
+        request.auth.uid == uid;
+    }
+
+    function isNonEmptyStringMax(val, maxLen) {
+      return val is string && val.size() > 0 && val.size() <= maxLen;
+    }
+
+    function isStringMax(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isNullableStringMax(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isNonNegativeInt(val) {
+      return val is int && val >= 0;
+    }
+
+    function isValidLikedSong(data, songId) {
+      return data.keys().hasOnly([
+        'songId',
+        'title',
+        'artists',
+        'albumId',
+        'albumName',
+        'duration',
+        'thumbnailUrl',
+        'explicit',
+        'liked',
+        'likedAt',
+        'updatedAt',
+        'deleted'
+      ]) &&
+      data.keys().hasAll([
+        'songId',
+        'title',
+        'artists',
+        'duration',
+        'explicit',
+        'liked',
+        'likedAt',
+        'updatedAt',
+        'deleted'
+      ]) &&
+      isNonEmptyStringMax(data.songId, 256) &&
+      data.songId == songId &&
+      isStringMax(data.title, 500) &&
+      data.artists is list &&
+      data.artists.size() <= 100 &&
+      isNullableStringMax(data.get('albumId', null), 256) &&
+      isNullableStringMax(data.get('albumName', null), 500) &&
+      data.duration is int &&
+      data.duration >= -1 &&
+      isNullableStringMax(data.get('thumbnailUrl', null), 2048) &&
+      data.explicit is bool &&
+      data.liked is bool &&
+      isNonNegativeInt(data.likedAt) &&
+      isNonNegativeInt(data.updatedAt) &&
+      data.deleted is bool;
+    }
+
+    function isValidPlaylist(data, playlistId) {
+      return data.keys().hasOnly([
+        'playlistId',
+        'name',
+        'browseId',
+        'thumbnailUrl',
+        'isEditable',
+        'isLocal',
+        'isAutoSync',
+        'createdAt',
+        'updatedAt',
+        'deleted',
+        'deletedAt',
+        'songChunkCount',
+        'songs'
+      ]) &&
+      data.keys().hasAll([
+        'playlistId',
+        'name',
+        'isEditable',
+        'isLocal',
+        'isAutoSync',
+        'createdAt',
+        'updatedAt',
+        'deleted',
+        'songChunkCount',
+        'songs'
+      ]) &&
+      isNonEmptyStringMax(data.playlistId, 256) &&
+      data.playlistId == playlistId &&
+      isStringMax(data.name, 500) &&
+      isNullableStringMax(data.get('browseId', null), 256) &&
+      isNullableStringMax(data.get('thumbnailUrl', null), 2048) &&
+      data.isEditable is bool &&
+      data.isLocal is bool &&
+      data.isAutoSync is bool &&
+      isNonNegativeInt(data.createdAt) &&
+      isNonNegativeInt(data.updatedAt) &&
+      data.deleted is bool &&
+      (data.get('deletedAt', null) == null || isNonNegativeInt(data.deletedAt)) &&
+      isNonNegativeInt(data.songChunkCount) &&
+      data.songChunkCount <= 500 &&
+      data.songs is list &&
+      data.songs.size() <= 1200 &&
+      (!data.deleted || (data.songs.size() == 0 && data.songChunkCount == 0)) &&
+      (data.songChunkCount == 0 || data.songs.size() == 0);
+    }
+
+    function isValidPlaylistChunk(data, chunkId) {
+      return data.keys().hasOnly(['chunkIndex', 'songs']) &&
+        data.keys().hasAll(['chunkIndex', 'songs']) &&
+        isNonNegativeInt(data.chunkIndex) &&
+        data.chunkIndex < 500 &&
+        string(data.chunkIndex) == chunkId &&
+        data.songs is list &&
+        data.songs.size() <= 1000;
+    }
+
+    function hasNoSensitivePreferenceKeys(entries) {
+      return !entries.keys().hasAny([
+        'innerTubeCookie',
+        'visitorData',
+        'dataSyncId',
+        'accountEmail',
+        'accountChannelHandle',
+        'openRouterApiKey',
+        'deeplApiKey',
+        'proxyUsername',
+        'proxyPassword',
+        'lastfmSession',
+        'listenTogetherSessionToken',
+        'listenTogetherRoomCode',
+        'listenTogetherUserId',
+        'listenTogetherIsHost',
+        'listenTogetherSessionTimestamp',
+        'firebaseAuthIdToken',
+        'firebaseAuthRefreshToken',
+        'firebaseAuthTokenExpiry',
+        'firebaseAuthUid',
+        'firebaseAuthEmail',
+        'firebaseAuthProviderIds'
+      ]);
+    }
+
+    function isValidAppSettings(data) {
+      return data.keys().hasOnly(['entries', 'updatedAt']) &&
+        data.keys().hasAll(['entries', 'updatedAt']) &&
+        data.entries is map &&
+        data.entries.size() <= 150 &&
+        isNonNegativeInt(data.updatedAt) &&
+        hasNoSensitivePreferenceKeys(data.entries);
+    }
+
+    function isValidListenHistoryEvent(data, eventId) {
+      return data.keys().hasOnly([
+        'eventId',
+        'songId',
+        'timestamp',
+        'playTime',
+        'title',
+        'artists',
+        'albumId',
+        'albumName',
+        'duration',
+        'thumbnailUrl',
+        'explicit',
+        'updatedAt',
+        'deleted'
+      ]) &&
+      data.keys().hasAll([
+        'eventId',
+        'songId',
+        'timestamp',
+        'playTime',
+        'title',
+        'artists',
+        'duration',
+        'explicit',
+        'updatedAt',
+        'deleted'
+      ]) &&
+      isNonEmptyStringMax(data.eventId, 300) &&
+      data.eventId == eventId &&
+      isNonEmptyStringMax(data.songId, 256) &&
+      isNonNegativeInt(data.timestamp) &&
+      isNonNegativeInt(data.playTime) &&
+      isStringMax(data.title, 500) &&
+      data.artists is list &&
+      data.artists.size() <= 100 &&
+      isNullableStringMax(data.get('albumId', null), 256) &&
+      isNullableStringMax(data.get('albumName', null), 500) &&
+      data.duration is int &&
+      data.duration >= -1 &&
+      isNullableStringMax(data.get('thumbnailUrl', null), 2048) &&
+      data.explicit is bool &&
+      isNonNegativeInt(data.updatedAt) &&
+      data.deleted is bool;
+    }
+
+    function isValidPlayCount(data, entryId) {
+      return data.keys().hasOnly([
+        'entryId',
+        'songId',
+        'year',
+        'month',
+        'count',
+        'updatedAt'
+      ]) &&
+      data.keys().hasAll([
+        'entryId',
+        'songId',
+        'year',
+        'month',
+        'count',
+        'updatedAt'
+      ]) &&
+      isNonEmptyStringMax(data.entryId, 300) &&
+      data.entryId == entryId &&
+      isNonEmptyStringMax(data.songId, 256) &&
+      data.year is int &&
+      data.year >= 1970 &&
+      data.year <= 2100 &&
+      data.month is int &&
+      data.month >= 1 &&
+      data.month <= 12 &&
+      isNonNegativeInt(data.count) &&
+      isNonNegativeInt(data.updatedAt);
+    }
+
+    function isValidDownloadMetadata(data, songId) {
+      return data.keys().hasOnly([
+        'songId',
+        'title',
+        'artists',
+        'albumId',
+        'albumName',
+        'duration',
+        'thumbnailUrl',
+        'downloadedAt',
+        'updatedAt',
+        'deleted'
+      ]) &&
+      data.keys().hasAll([
+        'songId',
+        'title',
+        'artists',
+        'duration',
+        'downloadedAt',
+        'updatedAt',
+        'deleted'
+      ]) &&
+      isNonEmptyStringMax(data.songId, 256) &&
+      data.songId == songId &&
+      isStringMax(data.title, 500) &&
+      data.artists is list &&
+      data.artists.size() <= 100 &&
+      isNullableStringMax(data.get('albumId', null), 256) &&
+      isNullableStringMax(data.get('albumName', null), 500) &&
+      data.duration is int &&
+      data.duration >= -1 &&
+      isNullableStringMax(data.get('thumbnailUrl', null), 2048) &&
+      isNonNegativeInt(data.downloadedAt) &&
+      isNonNegativeInt(data.updatedAt) &&
+      data.deleted is bool;
+    }
+
+    match /users/{uid} {
+      // Only explicit Cloud Sync subcollections are exposed; disallow arbitrary fields on user root doc.
+      allow read, write: if false;
+
+      match /liked_songs/{songId} {
+        allow read: if isSignedInOwner(uid);
+        allow create, update: if isSignedInOwner(uid) && isValidLikedSong(request.resource.data, songId);
+        allow delete: if isSignedInOwner(uid);
+      }
+
+      match /playlists/{playlistId} {
+        allow read: if isSignedInOwner(uid);
+        allow create, update: if isSignedInOwner(uid) && isValidPlaylist(request.resource.data, playlistId);
+        allow delete: if isSignedInOwner(uid);
+
+        match /chunks/{chunkId} {
+          allow read: if isSignedInOwner(uid);
+          allow create, update: if isSignedInOwner(uid) &&
+            existsAfter(/databases/$(database)/documents/users/$(uid)/playlists/$(playlistId)) &&
+            isValidPlaylistChunk(request.resource.data, chunkId);
+          allow delete: if isSignedInOwner(uid);
+        }
+      }
+
+      match /preferences/{docId} {
+        allow read: if isSignedInOwner(uid) && docId == 'app_settings';
+        allow create, update: if isSignedInOwner(uid) &&
+          docId == 'app_settings' &&
+          isValidAppSettings(request.resource.data);
+        allow delete: if isSignedInOwner(uid) && docId == 'app_settings';
+      }
+
+      match /listen_history/{eventId} {
+        allow read: if isSignedInOwner(uid);
+        allow create, update: if isSignedInOwner(uid) && isValidListenHistoryEvent(request.resource.data, eventId);
+        allow delete: if isSignedInOwner(uid);
+      }
+
+      match /play_counts/{entryId} {
+        allow read: if isSignedInOwner(uid);
+        allow create, update: if isSignedInOwner(uid) && isValidPlayCount(request.resource.data, entryId);
+        allow delete: if isSignedInOwner(uid);
+      }
+
+      match /downloads_metadata/{songId} {
+        allow read: if isSignedInOwner(uid);
+        allow create, update: if isSignedInOwner(uid) && isValidDownloadMetadata(request.resource.data, songId);
+        allow delete: if isSignedInOwner(uid);
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

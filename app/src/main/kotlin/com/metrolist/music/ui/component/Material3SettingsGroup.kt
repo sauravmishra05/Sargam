@@ -6,8 +6,11 @@
 package com.metrolist.music.ui.component
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,12 +32,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.metrolist.music.ui.theme.SargamEmeraldAccent
 import com.metrolist.music.ui.theme.liquidGlassCard
+import com.metrolist.music.ui.theme.pressScaleEffect
 
 /**
  * A Material 3 Expressive style settings group component
@@ -46,6 +56,9 @@ fun Material3SettingsGroup(
     items: List<Material3SettingsItem>,
     useLowContrast: Boolean = false
 ) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val accentColor = if (isDark) SargamEmeraldAccent else MaterialTheme.colorScheme.primary
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -54,9 +67,9 @@ fun Material3SettingsGroup(
         title?.let {
             Text(
                 text = it,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(bottom = 8.dp, top = 8.dp)
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = accentColor,
+                modifier = Modifier.padding(start = 4.dp, bottom = 8.dp, top = 8.dp)
             )
         }
 
@@ -68,15 +81,23 @@ fun Material3SettingsGroup(
             items.forEachIndexed { index, item ->
                 val shape = when {
                     items.size == 1 -> RoundedCornerShape(24.dp)
-                    index == 0 -> RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
-                    index == items.size - 1 -> RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 24.dp, bottomEnd = 24.dp)
-                    else -> RoundedCornerShape(6.dp)
+                    index == 0 -> RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 8.dp, bottomEnd = 8.dp)
+                    index == items.size - 1 -> RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 24.dp, bottomEnd = 24.dp)
+                    else -> RoundedCornerShape(8.dp)
                 }
+
+                val interactionSource = remember { MutableInteractionSource() }
+                val isInteractive = item.enabled && item.onClick != null
 
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .animateContentSize()
+                        .pressScaleEffect(
+                            enabled = isInteractive,
+                            targetScale = 0.985f,
+                            interactionSource = interactionSource,
+                        )
                         .liquidGlassCard(
                             shape = shape,
                             elevation = 0.dp,
@@ -85,14 +106,20 @@ fun Material3SettingsGroup(
                             } else {
                                 null
                             },
+                            isDark = isDark,
                         ),
                     shape = shape,
                     colors = CardDefaults.cardColors(
-                        containerColor = androidx.compose.ui.graphics.Color.Transparent
+                        containerColor = Color.Transparent
                     ),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                 ) {
-                    Material3SettingsItemRow(item = item)
+                    Material3SettingsItemRow(
+                        item = item,
+                        interactionSource = interactionSource,
+                        isDark = isDark,
+                        accentColor = accentColor,
+                    )
                 }
             }
         }
@@ -104,16 +131,33 @@ fun Material3SettingsGroup(
  */
 @Composable
 private fun Material3SettingsItemRow(
-    item: Material3SettingsItem
+    item: Material3SettingsItem,
+    interactionSource: MutableInteractionSource,
+    isDark: Boolean,
+    accentColor: Color,
 ) {
+    val iconBgColor = if (item.isHighlighted) {
+        accentColor.copy(alpha = if (isDark) 0.20f else 0.14f)
+    } else {
+        MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.14f else 0.10f)
+    }
+    val iconTint = when {
+        !item.enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+        item.isHighlighted -> accentColor
+        else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.92f)
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 60.dp)
             .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
                 enabled = item.enabled && item.onClick != null,
                 onClick = { item.onClick?.invoke() }
             )
-            .padding(horizontal = 20.dp, vertical = 16.dp),
+            .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         // Custom leading content or Icon with background
@@ -125,10 +169,11 @@ private fun Material3SettingsItemRow(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(
-                        MaterialTheme.colorScheme.primary.copy(
-                            alpha = if (item.isHighlighted) 0.15f else 0.1f
-                        )
+                    .background(iconBgColor)
+                    .border(
+                        width = 0.5.dp,
+                        color = iconTint.copy(alpha = if (item.enabled) 0.22f else 0.08f),
+                        shape = RoundedCornerShape(12.dp),
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -143,26 +188,16 @@ private fun Material3SettingsItemRow(
                         Icon(
                             painter = item.icon,
                             contentDescription = null,
-                            tint = if (!item.enabled)
-                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                            else if (item.isHighlighted)
-                                MaterialTheme.colorScheme.primary
-                            else
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
-                            modifier = Modifier.size(24.dp)
+                            tint = iconTint,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                 } else {
                     Icon(
                         painter = item.icon,
                         contentDescription = null,
-                        tint = if (!item.enabled)
-                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                        else if (item.isHighlighted)
-                            MaterialTheme.colorScheme.primary
-                        else
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
-                        modifier = Modifier.size(24.dp)
+                        tint = iconTint,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }

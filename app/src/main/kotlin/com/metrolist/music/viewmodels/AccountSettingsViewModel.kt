@@ -10,17 +10,27 @@ import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.metrolist.music.App
+import com.metrolist.music.auth.AuthAccount
+import com.metrolist.music.auth.AuthCapabilities
+import com.metrolist.music.auth.GoogleAuthRepository
+import com.metrolist.music.auth.GoogleSignInHelper
+import com.metrolist.music.auth.SargamAuthRepository
+import com.metrolist.music.auth.UserSessionDataManager
 import com.metrolist.music.constants.AccountChannelHandleKey
 import com.metrolist.music.constants.AccountEmailKey
 import com.metrolist.music.constants.AccountNameKey
 import com.metrolist.music.constants.DataSyncIdKey
 import com.metrolist.music.constants.InnerTubeCookieKey
 import com.metrolist.music.constants.VisitorDataKey
+import com.metrolist.music.sync.CloudSyncManager
+import com.metrolist.music.sync.CloudSyncStatus
+import com.metrolist.music.sync.SyncTrigger
 import com.metrolist.music.utils.SyncUtils
-import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.safeDataStoreEdit
+import com.metrolist.music.utils.setSensitive
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
@@ -29,20 +39,44 @@ import javax.inject.Inject
 @HiltViewModel
 class AccountSettingsViewModel @Inject constructor(
     private val syncUtils: SyncUtils,
+    private val googleAuthRepository: GoogleAuthRepository,
+    private val sargamAuthRepository: SargamAuthRepository,
+    private val userSessionDataManager: UserSessionDataManager,
+    private val cloudSyncManager: CloudSyncManager,
 ) : ViewModel() {
+
+    val cloudUser: StateFlow<AuthAccount?> = googleAuthRepository.currentUser
+    val cloudAccount: StateFlow<AuthAccount?> = sargamAuthRepository.currentAccount
+    val cloudSyncStatus: StateFlow<CloudSyncStatus> = cloudSyncManager.syncStatus
+    val authCapabilities: AuthCapabilities
+        get() = sargamAuthRepository.capabilities
+    val isGoogleSignInAvailable: Boolean
+        get() = googleAuthRepository.isAvailable && sargamAuthRepository.capabilities.supportsGoogleSignIn
+    val isCloudSyncAvailable: Boolean
+        get() = googleAuthRepository.isAvailable
+
+    fun triggerCloudSyncNow() {
+        viewModelScope.launch(Dispatchers.IO) {
+            cloudSyncManager.syncNow(SyncTrigger.MANUAL)
+        }
+    }
+
+    fun signOutCloud(context: Context? = null) {
+        if (context != null && googleAuthRepository.isAvailable) {
+            GoogleSignInHelper.signOutGoogleClient(context)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            userSessionDataManager.signOutSargamAuth()
+        }
+    }
 
     /**
      * Logout user and clear all synced content to prevent data mixing between accounts
      */
     fun logoutAndClearSyncedContent(context: Context, onCookieChange: (String) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
-            // Clear all YouTube Music synced content first
             syncUtils.clearAllSyncedContent()
-
-            // Then clear account preferences
             App.forgetAccount(context)
-
-            // Clear cookie in UI
             onCookieChange("")
         }
     }
@@ -58,18 +92,12 @@ class AccountSettingsViewModel @Inject constructor(
 
     /**
      * Forget the account FIRST (clearing auth so all background syncs skip),
-     * THEN clear all library data. This prevents sync operations that are
-     * triggered by the database becoming empty from re-adding songs.
+     * THEN clear all library data.
      */
     suspend fun logoutAndClearLibraryData(context: Context) {
         Timber.d("[LOGOUT_CLEAR] ViewModel: logoutAndClearLibraryData called")
         withContext(Dispatchers.IO) {
-            // Forget account first — clears cookie/auth from DataStore.
-            // Once isLoggedIn() returns false, ALL sync operations will skip.
             App.forgetAccount(context)
-
-            // Now clear the local database. Any sync coroutines that observe
-            // the empty state will check isLoggedIn() and skip silently.
             syncUtils.clearAllLibraryData()
         }
         Timber.d("[LOGOUT_CLEAR] ViewModel: logoutAndClearLibraryData completed")
@@ -89,9 +117,6 @@ class AccountSettingsViewModel @Inject constructor(
 
     /**
      * Save token credentials atomically to DataStore, then restart the app.
-     * This ensures all writes complete before the process is killed,
-     * preventing the race condition where Runtime.exit(0) kills the process
-     * before async DataStore coroutines finish writing.
      */
     fun saveTokenAndRestart(
         context: Context,
@@ -104,12 +129,12 @@ class AccountSettingsViewModel @Inject constructor(
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             val saved = context.safeDataStoreEdit { settings ->
-                settings[InnerTubeCookieKey] = cookie
-                settings[VisitorDataKey] = visitorData
-                settings[DataSyncIdKey] = dataSyncId
+                settings.setSensitive(InnerTubeCookieKey, cookie)
+                settings.setSensitive(VisitorDataKey, visitorData)
+                settings.setSensitive(DataSyncIdKey, dataSyncId)
                 settings[AccountNameKey] = accountName
-                settings[AccountEmailKey] = accountEmail
-                settings[AccountChannelHandleKey] = accountChannelHandle
+                settings.setSensitive(AccountEmailKey, accountEmail)
+                settings.setSensitive(AccountChannelHandleKey, accountChannelHandle)
             }
             if (!saved) {
                 Timber.e("saveTokenAndRestart: DataStore write failed — skipping restart to avoid losing credentials")

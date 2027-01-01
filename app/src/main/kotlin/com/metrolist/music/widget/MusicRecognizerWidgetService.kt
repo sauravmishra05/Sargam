@@ -11,6 +11,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
@@ -27,6 +28,7 @@ import coil3.request.crossfade
 import coil3.toBitmap
 import com.metrolist.music.MainActivity
 import com.metrolist.music.R
+import com.metrolist.music.auth.UserSessionDataManager
 import com.metrolist.music.db.DatabaseDao
 import com.metrolist.music.db.entities.RecognitionHistory
 import com.metrolist.music.recognition.MusicRecognitionService
@@ -35,7 +37,7 @@ import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
-import java.time.LocalDateTime
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -48,24 +50,29 @@ import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.io.File
 import java.io.FileOutputStream
+import java.time.LocalDateTime
 
 @EntryPoint
 @InstallIn(SingletonComponent::class)
 interface RecognizerWidgetEntryPoint {
     fun databaseDao(): DatabaseDao
+
+    fun userSessionDataManager(): UserSessionDataManager
 }
 
 /**
  * Foreground service that handles music recognition for the widget.
- * Runs recognition in the foreground to allow microphone access,
- * downloads & caches the album art, then broadcasts results back to
- * the widget receiver.
+ * Runs recognition in the foreground to allow microphone access across API 29-35+,
+ * downloads & caches album art, and broadcasts state updates back to the widget receiver.
  */
 class MusicRecognizerWidgetService : Service() {
 
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var recognitionJob: Job? = null
     private var pulseJob: Job? = null
+    private var isForegroundStarted = false
+    @Volatile
+    private var isDestroyed = false
 
     private val imageLoader by lazy {
         ImageLoader.Builder(this).crossfade(false).build()
@@ -75,60 +82,121 @@ class MusicRecognizerWidgetService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isDestroyed = false
         createNotificationChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Timber.tag(TAG).d("onStartCommand: action=%s", intent?.action)
         when (intent?.action) {
-            ACTION_START_RECOGNITION -> {
-                startForegroundNotification()
-                startRecognition()
-            }
+            ACTION_START_RECOGNITION -> handleStartCommand()
             ACTION_STOP_RECOGNITION -> stopRecognitionAndService()
+            else -> {
+                Timber.tag(TAG).w("Received null/unknown intent action=%s, stopping", intent?.action)
+                if (recognitionJob?.isActive != true) {
+                    stopForegroundSafely()
+                    stopSelf(startId)
+                }
+            }
         }
         return START_NOT_STICKY
     }
 
+    private fun handleStartCommand() {
+        if (!MusicRecognitionService.hasRecordPermission(this)) {
+            Timber.tag(TAG).w("Microphone permission missing; aborting widget recognition")
+            saveErrorState(resolveString(R.string.widget_recognizer_error_permission))
+            updateAllWidgets()
+            stopForegroundSafely()
+            stopSelf()
+            return
+        }
+
+        if (recognitionJob?.isActive == true) {
+            Timber.tag(TAG).d("Widget recognition already active; ignoring duplicate START command")
+            ensureForegroundNotification()
+            return
+        }
+
+        if (!ensureForegroundNotification()) {
+            return
+        }
+
+        startRecognition()
+    }
+
     // ─── Foreground notification ──────────────────────────────────────────────
 
-    private fun startForegroundNotification() {
+    private fun ensureForegroundNotification(): Boolean {
         val openAppIntent = PendingIntent.getActivity(
-            this, 0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                action = MainActivity.ACTION_RECOGNITION
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val stopIntent = PendingIntent.getService(
-            this, 1,
+            this,
+            1,
             Intent(this, MusicRecognizerWidgetService::class.java).apply {
                 action = ACTION_STOP_RECOGNITION
             },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_widget_mic)
-            .setContentTitle(getString(R.string.widget_recognizer_listening))
-            .setContentText(getString(R.string.widget_recognizer_notification_text))
+            .setContentTitle(resolveString(R.string.widget_recognizer_listening))
+            .setContentText(resolveString(R.string.widget_recognizer_notification_text))
             .setContentIntent(openAppIntent)
             .addAction(
                 android.R.drawable.ic_menu_close_clear_cancel,
-                getString(android.R.string.cancel),
-                stopIntent
+                resolveString(android.R.string.cancel),
+                stopIntent,
             )
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID, notification,
-                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            isForegroundStarted = true
+            true
+        } catch (securityException: SecurityException) {
+            Timber.tag(TAG).w(securityException, "Microphone foreground service blocked by SecurityException")
+            isForegroundStarted = false
+            saveErrorState(resolveString(R.string.widget_recognizer_error_permission))
+            updateAllWidgets()
+            stopSelf()
+            false
+        } catch (runtimeException: RuntimeException) {
+            if (isForegroundStartNotAllowed(runtimeException)) {
+                Timber.tag(TAG).w(runtimeException, "Microphone foreground service not allowed from background")
+                isForegroundStarted = false
+                saveErrorState(resolveString(R.string.widget_recognizer_error_background))
+                updateAllWidgets()
+                stopSelf()
+                return false
+            }
+            throw runtimeException
         }
     }
+
+    private fun isForegroundStartNotAllowed(error: Throwable): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            error::class.java.name == "android.app.ForegroundServiceStartNotAllowedException"
 
     // ─── Recognition flow ─────────────────────────────────────────────────────
 
@@ -137,7 +205,7 @@ class MusicRecognizerWidgetService : Service() {
         saveState(STATE_LISTENING)
         updateAllWidgets()
 
-        // Animate pulse rings while active
+        pulseJob?.cancel()
         pulseJob = serviceScope.launch {
             var frame = 0
             while (isActive) {
@@ -148,18 +216,28 @@ class MusicRecognizerWidgetService : Service() {
             }
         }
 
-        recognitionJob = serviceScope.launch {
+        var spawnedJob: Job? = null
+        spawnedJob = serviceScope.launch {
             try {
-                val result = MusicRecognitionService.recognize(this@MusicRecognizerWidgetService)
+                val result = MusicRecognitionService.recognize(
+                    context = this@MusicRecognizerWidgetService,
+                    ownerId = MusicRecognitionService.OWNER_WIDGET,
+                )
                 pulseJob?.cancel()
+
+                if (!isActive || isDestroyed) {
+                    Timber.tag(TAG).d("Widget recognition cancelled/destroyed before handling result")
+                    return@launch
+                }
 
                 val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 when (result) {
                     is RecognitionStatus.Success -> {
                         Timber.tag(TAG).i("Widget recognition success: '%s' by %s", result.result.title, result.result.artist)
                         val artPath = downloadAndCacheAlbumArt(
-                            result.result.coverArtHqUrl ?: result.result.coverArtUrl
+                            result.result.coverArtHqUrl ?: result.result.coverArtUrl,
                         )?.absolutePath ?: ""
+                        if (!isActive || isDestroyed) return@launch
                         prefs.edit()
                             .putInt(PREF_STATE, STATE_SUCCESS)
                             .putString(PREF_SONG_TITLE, result.result.title)
@@ -170,35 +248,38 @@ class MusicRecognizerWidgetService : Service() {
                         // Save to history so the result is persisted even if the user
                         // never opens the recognition screen after seeing the widget result.
                         try {
-                            val dao = EntryPointAccessors.fromApplication(
+                            val entryPoint = EntryPointAccessors.fromApplication(
                                 applicationContext,
-                                RecognizerWidgetEntryPoint::class.java
-                            ).databaseDao()
-                            dao.insert(
-                                RecognitionHistory(
-                                    trackId = result.result.trackId,
-                                    title = result.result.title,
-                                    artist = result.result.artist,
-                                    album = result.result.album,
-                                    coverArtUrl = result.result.coverArtUrl,
-                                    coverArtHqUrl = result.result.coverArtHqUrl,
-                                    genre = result.result.genre,
-                                    releaseDate = result.result.releaseDate,
-                                    label = result.result.label,
-                                    shazamUrl = result.result.shazamUrl,
-                                    appleMusicUrl = result.result.appleMusicUrl,
-                                    spotifyUrl = result.result.spotifyUrl,
-                                    isrc = result.result.isrc,
-                                    youtubeVideoId = result.result.youtubeVideoId,
-                                    recognizedAt = LocalDateTime.now()
-                                )
+                                RecognizerWidgetEntryPoint::class.java,
                             )
-                            // Tell RecognitionScreen not to save again (avoid duplicate entry)
-                            MusicRecognitionService.resultSavedExternally = true
+                            if (entryPoint.userSessionDataManager().hasActiveWorkspace) {
+                                val dao = entryPoint.databaseDao()
+                                dao.insert(
+                                    RecognitionHistory(
+                                        trackId = result.result.trackId,
+                                        title = result.result.title,
+                                        artist = result.result.artist,
+                                        album = result.result.album,
+                                        coverArtUrl = result.result.coverArtUrl,
+                                        coverArtHqUrl = result.result.coverArtHqUrl,
+                                        genre = result.result.genre,
+                                        releaseDate = result.result.releaseDate,
+                                        label = result.result.label,
+                                        shazamUrl = result.result.shazamUrl,
+                                        appleMusicUrl = result.result.appleMusicUrl,
+                                        spotifyUrl = result.result.spotifyUrl,
+                                        isrc = result.result.isrc,
+                                        youtubeVideoId = result.result.youtubeVideoId,
+                                        recognizedAt = LocalDateTime.now(),
+                                    ),
+                                )
+                                MusicRecognitionService.resultSavedExternally = true
+                            }
                         } catch (e: Exception) {
                             Timber.tag(TAG).e(e, "Failed to save recognition result to database")
                         }
                     }
+
                     is RecognitionStatus.NoMatch -> {
                         Timber.tag(TAG).i("Widget recognition: no match — %s", result.message)
                         prefs.edit()
@@ -208,15 +289,12 @@ class MusicRecognizerWidgetService : Service() {
                             .putInt(PREF_PULSE_FRAME, 0)
                             .apply()
                     }
+
                     is RecognitionStatus.Error -> {
                         Timber.tag(TAG).w("Widget recognition error: %s", result.message)
-                        prefs.edit()
-                            .putInt(PREF_STATE, STATE_ERROR)
-                            .putString(PREF_ERROR_MESSAGE, result.message)
-                            .putString(PREF_COVER_ART_PATH, "")
-                            .putInt(PREF_PULSE_FRAME, 0)
-                            .apply()
+                        saveErrorState(result.message)
                     }
+
                     else -> {
                         prefs.edit()
                             .putInt(PREF_STATE, STATE_IDLE)
@@ -225,22 +303,30 @@ class MusicRecognizerWidgetService : Service() {
                             .apply()
                     }
                 }
-            } catch (e: Exception) {
-                Timber.tag(TAG).e(e, "Widget recognition crashed")
+            } catch (_: CancellationException) {
+                Timber.tag(TAG).d("Widget recognition job cancelled cleanly")
                 pulseJob?.cancel()
-                getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit()
-                    .putInt(PREF_STATE, STATE_ERROR)
-                    .putString(PREF_ERROR_MESSAGE, e.message ?: getString(R.string.widget_recognizer_error))
-                    .putString(PREF_COVER_ART_PATH, "")
-                    .putInt(PREF_PULSE_FRAME, 0)
-                    .apply()
+                if (!isDestroyed) {
+                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .putInt(PREF_STATE, STATE_IDLE)
+                        .putInt(PREF_PULSE_FRAME, 0)
+                        .apply()
+                }
+            } catch (e: Exception) {
+                Timber.tag(TAG).e(e, "Widget recognition failed")
+                pulseJob?.cancel()
+                saveErrorState(e.message ?: resolveString(R.string.widget_recognizer_error))
             } finally {
-                updateAllWidgets()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                if (recognitionJob === spawnedJob) {
+                    recognitionJob = null
+                    updateAllWidgets()
+                    stopForegroundSafely()
+                    stopSelf()
+                }
             }
         }
+        recognitionJob = spawnedJob
     }
 
     /**
@@ -263,11 +349,17 @@ class MusicRecognizerWidgetService : Service() {
                 val bitmap = imageLoader.execute(request).image?.toBitmap() ?: return@withContext null
                 val rounded = getRoundedCornerBitmap(bitmap, 24f)
                 val file = File(cacheDir, ALBUM_ART_CACHE_FILE)
-                FileOutputStream(file).use { rounded.compress(Bitmap.CompressFormat.PNG, 90, it) }
-                Timber.tag(TAG).d("Album art downloaded and cached from %s", url)
+                try {
+                    FileOutputStream(file).use { rounded.compress(Bitmap.CompressFormat.PNG, 90, it) }
+                } finally {
+                    if (rounded != bitmap) {
+                        rounded.recycle()
+                    }
+                }
+                Timber.tag(TAG).d("Album art downloaded and cached")
                 file
             } catch (e: Exception) {
-                Timber.tag(TAG).e(e, "Failed to download album art from %s", url)
+                Timber.tag(TAG).e(e, "Failed to download album art")
                 null
             }
         }
@@ -292,19 +384,39 @@ class MusicRecognizerWidgetService : Service() {
 
     private fun stopRecognitionAndService() {
         Timber.tag(TAG).d("Stopping recognition and service")
-        recognitionJob?.cancel()
+        val jobToCancel = recognitionJob
+        recognitionJob = null
+        jobToCancel?.cancel()
         pulseJob?.cancel()
+        MusicRecognitionService.cancel(MusicRecognitionService.OWNER_WIDGET)
         saveState(STATE_IDLE)
         savePulseFrame(0)
         updateAllWidgets()
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopForegroundSafely()
         stopSelf()
+    }
+
+    private fun stopForegroundSafely() {
+        if (isForegroundStarted) {
+            isForegroundStarted = false
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        }
     }
 
     private fun saveState(state: Int) {
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putInt(PREF_STATE, state)
+            .apply()
+    }
+
+    private fun saveErrorState(message: String) {
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(PREF_STATE, STATE_ERROR)
+            .putString(PREF_ERROR_MESSAGE, message)
+            .putString(PREF_COVER_ART_PATH, "")
+            .putInt(PREF_PULSE_FRAME, 0)
             .apply()
     }
 
@@ -319,23 +431,42 @@ class MusicRecognizerWidgetService : Service() {
         sendBroadcast(
             Intent(this, MusicRecognizerWidgetReceiver::class.java).apply {
                 action = MusicRecognizerWidgetReceiver.ACTION_UPDATE_WIDGET
-            }
+            },
         )
     }
 
     override fun onDestroy() {
         Timber.tag(TAG).d("Service destroyed")
-        super.onDestroy()
+        isDestroyed = true
+        recognitionJob?.cancel()
+        recognitionJob = null
+        pulseJob?.cancel()
+        pulseJob = null
+        MusicRecognitionService.cancel(MusicRecognitionService.OWNER_WIDGET)
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val currentState = prefs.getInt(PREF_STATE, STATE_IDLE)
+        if (currentState == STATE_LISTENING || currentState == STATE_PROCESSING) {
+            prefs.edit()
+                .putInt(PREF_STATE, STATE_IDLE)
+                .putInt(PREF_PULSE_FRAME, 0)
+                .apply()
+            updateAllWidgets()
+        }
+        stopForegroundSafely()
         serviceScope.cancel()
+        super.onDestroy()
     }
+
+    private fun resolveString(resId: Int): String =
+        runCatching { getString(resId) }.getOrElse { applicationContext.getString(resId) }
 
     private fun createNotificationChannel() {
         val channel = NotificationChannel(
             CHANNEL_ID,
-            getString(R.string.widget_recognizer_channel_name),
-            NotificationManager.IMPORTANCE_LOW
+            resolveString(R.string.widget_recognizer_channel_name),
+            NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = getString(R.string.widget_recognizer_channel_desc)
+            description = resolveString(R.string.widget_recognizer_channel_desc)
             setShowBadge(false)
         }
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)

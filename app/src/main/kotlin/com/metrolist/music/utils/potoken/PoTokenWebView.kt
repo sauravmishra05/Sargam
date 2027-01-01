@@ -7,6 +7,8 @@ import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.annotation.MainThread
@@ -73,6 +75,13 @@ class PoTokenWebView private constructor(
         val webViewSettings = webView.settings
         //noinspection SetJavaScriptEnabled we want to use JavaScript!
         webViewSettings.javaScriptEnabled = true
+        webViewSettings.allowFileAccess = false
+        webViewSettings.allowContentAccess = false
+        @Suppress("DEPRECATION")
+        webViewSettings.allowFileAccessFromFileURLs = false
+        @Suppress("DEPRECATION")
+        webViewSettings.allowUniversalAccessFromFileURLs = false
+        webViewSettings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         webViewSettings.userAgentString = USER_AGENT
         webViewSettings.blockNetworkLoads = true // the WebView does not need internet access
 
@@ -118,6 +127,11 @@ class PoTokenWebView private constructor(
         }
 
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView,
+                request: WebResourceRequest,
+            ): Boolean = true
+
             // API 26+ callback; on providers that don't deliver it the withTimeout nets in
             // getNewPoTokenGenerator()/generatePoToken() carry the recovery.
             @androidx.annotation.RequiresApi(android.os.Build.VERSION_CODES.O)
@@ -205,15 +219,15 @@ class PoTokenWebView private constructor(
      */
     @JavascriptInterface
     fun onRunBotguardResult(botguardResponse: String) {
-        Timber.tag(TAG).d("botguardResponse: $botguardResponse")
+        Timber.tag(TAG).d("onRunBotguardResult (length=%d)", botguardResponse.length)
         makeBotguardServiceRequest(
             "https://www.youtube.com/api/jnn/v1/GenerateIT",
             "[ \"$REQUEST_KEY\", \"$botguardResponse\" ]",
         ) { responseBody ->
-            Timber.tag(TAG).d("GenerateIT response: $responseBody")
+            Timber.tag(TAG).d("GenerateIT response received (length=%d)", responseBody.length)
             try {
                 val (integrityToken, expirationTimeInSeconds) = parseIntegrityTokenData(responseBody)
-                Timber.tag(TAG).d("Parsed integrityToken (${integrityToken.take(50)}...), expires in $expirationTimeInSeconds sec")
+                Timber.tag(TAG).d("Parsed integrityToken (length=%d), expires in $expirationTimeInSeconds sec", integrityToken.length)
 
                 // leave 10 minutes of margin just to be sure
                 expirationInstant = Instant.now().plusSeconds(expirationTimeInSeconds).minus(10, ChronoUnit.MINUTES)
@@ -333,7 +347,7 @@ class PoTokenWebView private constructor(
      */
     @JavascriptInterface
     fun onObtainPoTokenResult(requestKey: String, poTokenU8: String) {
-        Timber.tag(TAG).d("Generated poToken (before decoding): requestKey=$requestKey poTokenU8=$poTokenU8")
+        Timber.tag(TAG).d("Generated poToken bytes: requestKey=%s length=%d", requestKey, poTokenU8.length)
         val poToken = try {
             u8ToBase64(poTokenU8)
         } catch (t: Throwable) {
@@ -341,7 +355,7 @@ class PoTokenWebView private constructor(
             return
         }
 
-        Timber.tag(TAG).d("Generated poToken: requestKey=$requestKey poToken=$poToken")
+        Timber.tag(TAG).d("Generated poToken: requestKey=%s length=%d", requestKey, poToken.length)
         popPoTokenContinuation(requestKey)?.resume(poToken)
     }
 

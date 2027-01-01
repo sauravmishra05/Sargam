@@ -133,10 +133,12 @@ Output MUST be a JSON array with EXACTLY $lineCount strings."""
                         put("max_tokens", lineCount * 100)
                     }
 
+                val resolvedUrl = OpenRouterService.validateAndResolveBaseUrl(baseUrl)
+
                 val request =
                     Request
                         .Builder()
-                        .url(baseUrl.ifBlank { "https://openrouter.ai/api/v1/chat/completions" })
+                        .url(resolvedUrl)
                         .apply {
                             if (apiKey.isNotBlank()) {
                                 addHeader("Authorization", "Bearer ${apiKey.trim()}")
@@ -151,7 +153,7 @@ Output MUST be a JSON array with EXACTLY $lineCount strings."""
                     Timber.d("Got streaming response: ${response.code}")
 
                     if (!response.isSuccessful) {
-                        val errorMsg =
+                        val rawErrorMsg =
                             try {
                                 JSONObject(response.body?.string() ?: "")
                                     .optJSONObject("error")
@@ -160,7 +162,8 @@ Output MUST be a JSON array with EXACTLY $lineCount strings."""
                             } catch (e: Exception) {
                                 "HTTP ${response.code}: ${response.message}"
                             }
-                        emit(StreamChunk.Error("Translation failed: $errorMsg"))
+                        val safeErrorMsg = OpenRouterService.sanitizeErrorMessage(rawErrorMsg) ?: "HTTP ${response.code}"
+                        emit(StreamChunk.Error("Translation failed: $safeErrorMsg"))
                         return@flow
                     }
 
@@ -229,7 +232,7 @@ Output MUST be a JSON array with EXACTLY $lineCount strings."""
                 }
             } catch (e: Exception) {
                 Timber.e(e, "Streaming error")
-                emit(StreamChunk.Error(e.message ?: "Unknown error"))
+                emit(StreamChunk.Error(OpenRouterService.sanitizeErrorMessage(e.message) ?: "Unknown error"))
             }
         }.flowOn(Dispatchers.IO)
 

@@ -21,8 +21,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -33,10 +31,10 @@ import androidx.navigation.NavController
 import com.metrolist.music.BuildConfig
 import com.metrolist.music.LocalPlayerAwareWindowInsets
 import com.metrolist.music.R
-import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.component.Material3SettingsGroup
 import com.metrolist.music.ui.component.Material3SettingsItem
 import com.metrolist.music.ui.component.ReleaseNotesCard
+import com.metrolist.music.ui.component.SargamTopAppBar
 import com.metrolist.music.ui.utils.backToMain
 import com.metrolist.music.utils.Updater
 import androidx.compose.runtime.remember
@@ -48,7 +46,6 @@ fun SettingsScreen(
     latestVersionName: String,
 ) {
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
     val isAndroid12OrLater = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val hasAndroidAuto = remember {
         try {
@@ -99,9 +96,21 @@ fun SettingsScreen(
                     onClick = { navController.navigate("settings/player") }
                 ),
                 Material3SettingsItem(
+                    icon = painterResource(R.drawable.sliders),
+                    title = { Text(stringResource(R.string.stream_sources)) },
+                    description = { Text(stringResource(R.string.stream_sources_desc)) },
+                    onClick = { navController.navigate("settings/stream_sources") }
+                ),
+                Material3SettingsItem(
                     icon = painterResource(R.drawable.language),
                     title = { Text(stringResource(R.string.content)) },
                     onClick = { navController.navigate("settings/content") }
+                ),
+                Material3SettingsItem(
+                    icon = painterResource(R.drawable.integration),
+                    title = { Text(stringResource(R.string.integrations)) },
+                    description = { Text(stringResource(R.string.integrations_desc)) },
+                    onClick = { navController.navigate("settings/integrations") }
                 ),
                 Material3SettingsItem(
                     icon = painterResource(R.drawable.discover_tune),
@@ -248,9 +257,7 @@ fun SettingsScreen(
                                 },
                                 showBadge = true,
                                 onClick = {
-                                    coroutineScope.launch {
-                                        Updater.downloadAndInstallUpdate(context)
-                                    }
+                                    navController.navigate("settings/updater")
                                 }
                             )
                         )
@@ -266,18 +273,9 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(16.dp))
     }
 
-    TopAppBar(
-        title = { Text(stringResource(R.string.settings)) },
-        navigationIcon = {
-            IconButton(
-                onClick = navController::navigateUp,
-                onLongClick = navController::backToMain
-            ) {
-                Icon(
-                    painterResource(R.drawable.arrow_back),
-                    contentDescription = null
-                )
-            }
-        }
+    SargamTopAppBar(
+        title = stringResource(R.string.settings),
+        onNavigateUp = navController::navigateUp,
+        onNavigateUpLongClick = navController::backToMain,
     )
 }

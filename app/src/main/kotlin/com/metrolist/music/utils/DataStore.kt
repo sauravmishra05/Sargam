@@ -24,19 +24,26 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlin.properties.ReadOnlyProperty
 import timber.log.Timber
 import java.io.File
 import java.io.IOException
 
 @Volatile private var dataStoreInstance: DataStore<Preferences>? = null
+@Volatile private var dataStoreDirPath: String? = null
 private val dataStoreLock = Any()
 
 val Context.dataStore: DataStore<Preferences>
     get() {
-        dataStoreInstance?.let { return it }
+        val currentDirPath = filesDir.absolutePath
+        dataStoreInstance?.let { existing ->
+            if (dataStoreDirPath == currentDirPath) return existing
+        }
         synchronized(dataStoreLock) {
-            dataStoreInstance?.let { return it }
+            dataStoreInstance?.let { existing ->
+                if (dataStoreDirPath == currentDirPath) return existing
+            }
             // Ensure the datastore parent directory exists before DataStore init.
             // On Samsung One UI 8.5+/Android 16 the directory can be missing after
             // deep sleep, causing IOException in FileStorageConnection.writeScope()
@@ -44,7 +51,10 @@ val Context.dataStore: DataStore<Preferences>
             File(filesDir, "datastore").mkdirs()
             return preferencesDataStore(name = "settings")
                 .getValue(this, ::dataStore)
-                .also { dataStoreInstance = it }
+                .also {
+                    dataStoreInstance = it
+                    dataStoreDirPath = currentDirPath
+                }
         }
     }
 
@@ -67,9 +77,22 @@ suspend fun Context.safeDataStoreEdit(
     }
 }
 
+suspend fun <T> DataStore<Preferences>.getSuspend(key: Preferences.Key<T>): T? =
+    withContext(Dispatchers.IO) {
+        readPreferenceValue(data.first(), key)
+    }
+
+suspend fun <T> DataStore<Preferences>.getSuspend(
+    key: Preferences.Key<T>,
+    defaultValue: T,
+): T =
+    withContext(Dispatchers.IO) {
+        readPreferenceValue(data.first(), key) ?: defaultValue
+    }
+
 operator fun <T> DataStore<Preferences>.get(key: Preferences.Key<T>): T? =
     runBlocking(Dispatchers.IO) {
-        data.first()[key]
+        readPreferenceValue(data.first(), key)
     }
 
 fun <T> DataStore<Preferences>.get(
@@ -77,8 +100,36 @@ fun <T> DataStore<Preferences>.get(
     defaultValue: T,
 ): T =
     runBlocking(Dispatchers.IO) {
-        data.first()[key] ?: defaultValue
+        readPreferenceValue(data.first(), key) ?: defaultValue
     }
+
+@Suppress("UNCHECKED_CAST")
+fun <T> readPreferenceValue(
+    preferences: Preferences,
+    key: Preferences.Key<T>,
+): T? {
+    if (SensitivePreferences.isEncryptedAtRestKey(key)) {
+        val stringKey = key as? Preferences.Key<String> ?: return preferences[key]
+        return preferences.getSensitive(stringKey) as T?
+    }
+    return preferences[key]
+}
+
+@Suppress("UNCHECKED_CAST")
+private fun <T> writePreferenceValue(
+    preferences: MutablePreferences,
+    key: Preferences.Key<T>,
+    value: T,
+) {
+    if (SensitivePreferences.isEncryptedAtRestKey(key) && value is String) {
+        val stringKey = key as? Preferences.Key<String>
+        if (stringKey != null) {
+            preferences.setSensitive(stringKey, value)
+            return
+        }
+    }
+    preferences[key] = value
+}
 
 fun <T> preference(
     context: Context,
@@ -103,7 +154,7 @@ fun <T> rememberPreference(
     val state =
         remember {
             context.dataStore.data
-                .map { it[key] ?: defaultValue }
+                .map { readPreferenceValue(it, key) ?: defaultValue }
                 .distinctUntilChanged()
         }.collectAsStateWithLifecycle(defaultValue)
 
@@ -114,7 +165,7 @@ fun <T> rememberPreference(
                 set(value) {
                     coroutineScope.launch {
                         context.safeDataStoreEdit {
-                            it[key] = value
+                            writePreferenceValue(it, key, value)
                         }
                     }
                 }

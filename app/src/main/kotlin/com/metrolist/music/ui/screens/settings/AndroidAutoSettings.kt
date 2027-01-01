@@ -27,7 +27,9 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
+import androidx.compose.foundation.shape.RoundedCornerShape
+import com.metrolist.music.ui.component.SargamGlassSheetDefaults
+import com.metrolist.music.ui.component.SargamTopAppBar
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
@@ -248,6 +250,9 @@ fun AndroidAutoSettings(
         if (showTargetPlaylistDialog) {
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = { showTargetPlaylistDialog = false },
+                containerColor = SargamGlassSheetDefaults.containerColor(),
+                shape = RoundedCornerShape(28.dp),
+                tonalElevation = 0.dp,
                 title = { Text(stringResource(R.string.android_auto_target_playlist)) },
                 text = {
                     androidx.compose.foundation.lazy.LazyColumn {
@@ -368,18 +373,9 @@ fun AndroidAutoSettings(
         Spacer(Modifier.height(27.dp))
     }
 
-    TopAppBar(
-        title = { Text(stringResource(R.string.android_auto)) },
-        navigationIcon = {
-            IconButton(
-                onClick = navController::navigateUp,
-                onLongClick = navController::backToMain,
-            ) {
-                Icon(
-                    painterResource(R.drawable.arrow_back),
-                    contentDescription = null,
-                )
-            }
-        },
+    SargamTopAppBar(
+        title = stringResource(R.string.android_auto),
+        onNavigateUp = navController::navigateUp,
+        onNavigateUpLongClick = navController::backToMain,
     )
 }

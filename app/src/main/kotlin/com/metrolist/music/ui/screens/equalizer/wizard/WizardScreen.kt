@@ -2,15 +2,21 @@ package com.metrolist.music.ui.screens.equalizer.wizard
 
 import androidx.compose.animation.*
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -20,6 +26,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.res.stringResource
 import com.metrolist.music.LocalPlayerAwareWindowInsets
 import com.metrolist.music.R
+import com.metrolist.music.ui.component.SargamEmptyState
+import com.metrolist.music.ui.component.SargamLoadingState
+import com.metrolist.music.ui.component.SargamTopAppBar
+import com.metrolist.music.ui.theme.SargamEmeraldAccent
+import com.metrolist.music.ui.theme.liquidGlassBar
+import com.metrolist.music.ui.theme.liquidGlassCard
+import com.metrolist.music.ui.theme.pressScaleEffect
 
 /**
  * EQ Wizard - Device Setup Flow
@@ -63,24 +76,14 @@ private fun WizardScreenContent(
     onNavigateBack: () -> Unit
 ) {
     Scaffold(
+        containerColor = Color.Transparent,
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = when (state.currentStep) {
-                            WizardStep.MODEL_SELECTION -> stringResource(R.string.wizard_select_model)
-                            WizardStep.VARIANT_SELECTION -> stringResource(R.string.wizard_select_profiles)
-                        }
-                    )
+            SargamTopAppBar(
+                title = when (state.currentStep) {
+                    WizardStep.MODEL_SELECTION -> stringResource(R.string.wizard_select_model)
+                    WizardStep.VARIANT_SELECTION -> stringResource(R.string.wizard_select_profiles)
                 },
-                navigationIcon = {
-                    IconButton(onClick = if (state.canGoBack) onBackClicked else onNavigateBack) {
-                        Icon(painterResource(R.drawable.arrow_back), contentDescription = null)
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                )
+                onNavigateUp = if (state.canGoBack) onBackClicked else onNavigateBack,
             )
         }
     ) { paddingValues ->
@@ -92,7 +95,6 @@ private fun WizardScreenContent(
             Column(
                 modifier = Modifier.fillMaxSize()
             ) {
-                HorizontalDivider()
 
                 AnimatedContent(
                     targetState = state.currentStep,
@@ -164,17 +166,24 @@ private fun ModelSelectionStep(
             contentAlignment = Alignment.Center
         ) {
             if (isLoading) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator()
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text(
-                        text = stringResource(R.string.eq_downloading),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                SargamLoadingState(
+                    message = stringResource(R.string.eq_downloading),
+                    useGlassContainer = true,
+                )
             } else {
-                Button(onClick = onDownloadDatabase) {
+                val downloadInteraction = remember { MutableInteractionSource() }
+                Button(
+                    onClick = onDownloadDatabase,
+                    interactionSource = downloadInteraction,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .pressScaleEffect(
+                            targetScale = 0.95f,
+                            interactionSource = downloadInteraction,
+                        ),
+                ) {
                     Icon(
                         painter = painterResource(R.drawable.download),
                         contentDescription = null,
@@ -188,6 +197,9 @@ private fun ModelSelectionStep(
         return
     }
 
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val accentColor = if (isDark) SargamEmeraldAccent else MaterialTheme.colorScheme.primary
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -196,7 +208,8 @@ private fun ModelSelectionStep(
         Text(
             text = stringResource(R.string.wizard_search_model_hint),
             style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(bottom = 16.dp)
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(bottom = 12.dp)
         )
 
         OutlinedTextField(
@@ -208,7 +221,20 @@ private fun ModelSelectionStep(
                 Icon(painterResource(R.drawable.search), contentDescription = null)
             },
             singleLine = true,
-            modifier = Modifier.fillMaxWidth()
+            shape = RoundedCornerShape(24.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = Color.Transparent,
+                unfocusedContainerColor = Color.Transparent,
+                focusedBorderColor = accentColor.copy(alpha = 0.6f),
+                unfocusedBorderColor = Color.Transparent,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .liquidGlassCard(
+                    shape = RoundedCornerShape(24.dp),
+                    elevation = 0.dp,
+                    isDark = isDark,
+                ),
         )
 
         Spacer(modifier = Modifier.height(16.dp))
@@ -218,17 +244,16 @@ private fun ModelSelectionStep(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
-                CircularProgressIndicator()
+                SargamLoadingState()
             }
         } else if (models.isEmpty() && searchQuery.isNotBlank()) {
             Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = stringResource(R.string.wizard_no_models),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                SargamEmptyState(
+                    icon = R.drawable.graphic_eq,
+                    title = stringResource(R.string.wizard_no_models),
                 )
             }
         } else {
@@ -252,13 +277,32 @@ private fun ModelItem(
     model: DeviceModel,
     onClick: () -> Unit
 ) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val accentColor = if (isDark) SargamEmeraldAccent else MaterialTheme.colorScheme.primary
+    val interactionSource = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(18.dp)
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant
-        )
+            .heightIn(min = 64.dp)
+            .pressScaleEffect(
+                targetScale = 0.985f,
+                interactionSource = interactionSource,
+            )
+            .liquidGlassCard(
+                shape = shape,
+                elevation = 0.dp,
+                isDark = isDark,
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = onClick,
+            ),
+        shape = shape,
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
     ) {
         Row(
             modifier = Modifier
@@ -269,8 +313,8 @@ private fun ModelItem(
             Icon(
                 painter = painterResource(R.drawable.graphic_eq),
                 contentDescription = null,
-                modifier = Modifier.size(32.dp),
-                tint = MaterialTheme.colorScheme.primary
+                modifier = Modifier.size(28.dp),
+                tint = accentColor,
             )
             Spacer(modifier = Modifier.width(16.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -288,7 +332,8 @@ private fun ModelItem(
             }
             Icon(
                 painter = painterResource(R.drawable.navigate_next),
-                contentDescription = null
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
@@ -332,18 +377,31 @@ private fun VariantSelectionStep(
             }
         }
 
+        val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
         Surface(
-            tonalElevation = 3.dp,
-            shadowElevation = 8.dp
+            color = Color.Transparent,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .liquidGlassBar(isDark = isDark),
         ) {
             val bottomPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues().calculateBottomPadding()
+            val saveInteraction = remember { MutableInteractionSource() }
             Button(
                 onClick = onCompleteClicked,
                 enabled = canComplete && !isLoading,
+                interactionSource = saveInteraction,
+                shape = CircleShape,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + bottomPadding)
-                    .height(56.dp)
+                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp + bottomPadding)
+                    .heightIn(min = 52.dp)
+                    .pressScaleEffect(
+                        enabled = canComplete && !isLoading,
+                        targetScale = 0.97f,
+                        interactionSource = saveInteraction,
+                    ),
             ) {
                 if (isLoading) {
                     CircularProgressIndicator(
@@ -368,17 +426,33 @@ private fun VariantItem(
     isSelected: Boolean,
     onToggle: () -> Unit
 ) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val accentColor = if (isDark) SargamEmeraldAccent else MaterialTheme.colorScheme.primary
+    val interactionSource = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(18.dp)
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onToggle),
-        colors = CardDefaults.cardColors(
-            containerColor = if (isSelected) {
-                MaterialTheme.colorScheme.primaryContainer
-            } else {
-                MaterialTheme.colorScheme.surfaceVariant
-            }
-        )
+            .pressScaleEffect(
+                targetScale = 0.985f,
+                interactionSource = interactionSource,
+            )
+            .liquidGlassCard(
+                shape = shape,
+                borderColor = if (isSelected) accentColor else null,
+                borderWidth = if (isSelected) 1.5.dp else 1.dp,
+                elevation = 0.dp,
+                isDark = isDark,
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = onToggle,
+            ),
+        shape = shape,
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
     ) {
         Row(
             modifier = Modifier
@@ -395,7 +469,8 @@ private fun VariantItem(
                 Text(
                     text = variant.displayName.substringBefore(" - "),
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (isSelected) accentColor else MaterialTheme.colorScheme.onSurface,
                 )
                 if (variant.sourceDisplay.isNotEmpty() || variant.rigDisplay.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(4.dp))
@@ -403,14 +478,14 @@ private fun VariantItem(
                         Text(
                             text = variant.sourceDisplay,
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     if (variant.rigDisplay.isNotEmpty()) {
                         Text(
                             text = variant.rigDisplay,
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }

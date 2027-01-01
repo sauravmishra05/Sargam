@@ -30,8 +30,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.graphics.luminance
 import com.metrolist.music.R
 import com.metrolist.music.BuildConfig
+import com.metrolist.music.ui.component.SargamEmptyState
+import com.metrolist.music.ui.component.SargamGlassSheetDefaults
+import com.metrolist.music.ui.component.SargamLoadingState
+import com.metrolist.music.ui.component.sargamGlassSheetSurface
+import com.metrolist.music.ui.theme.liquidGlassCard
+import com.metrolist.music.ui.theme.pressScaleEffect
 import com.metrolist.music.utils.ReleaseInfo
 import com.metrolist.music.utils.Updater
 
@@ -68,9 +76,10 @@ fun ChangelogScreen(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = { BottomSheetDefaults.DragHandle() }
+        containerColor = SargamGlassSheetDefaults.containerColor(),
+        shape = SargamGlassSheetDefaults.SheetShape,
+        dragHandle = { SargamGlassSheetDefaults.DragHandle() },
+        modifier = Modifier.sargamGlassSheetSurface(),
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
             LazyColumn(
@@ -110,15 +119,16 @@ fun ChangelogScreen(
 
                 if (isLoading) {
                     item {
-                        Box(modifier = Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator()
-                        }
+                        SargamLoadingState(
+                            modifier = Modifier.heightIn(min = 200.dp),
+                        )
                     }
                 } else if (releases.isEmpty()) {
                     item {
-                        Box(modifier = Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
-                            Text(text = stringResource(R.string.changelog_empty))
-                        }
+                        SargamEmptyState(
+                            icon = R.drawable.history,
+                            title = stringResource(R.string.changelog_empty),
+                        )
                     }
                 } else {
                     items(releases) { release ->
@@ -136,12 +146,15 @@ fun ChangelogScreen(
                     .padding(16.dp)
             ) {
                 val githubReleasesUrl = stringResource(R.string.github_releases_url)
+                val fabInteraction = remember { MutableInteractionSource() }
                 ExtendedFloatingActionButton(
                     onClick = { uriHandler.openUri(githubReleasesUrl) },
+                    interactionSource = fabInteraction,
                     icon = { Icon(painterResource(R.drawable.github), contentDescription = null, modifier = Modifier.size(24.dp)) },
                     text = { Text(stringResource(R.string.view_on_github)) },
-                    containerColor = MaterialTheme.colorScheme.onPrimary,
-                    contentColor = MaterialTheme.colorScheme.primary
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.pressScaleEffect(targetScale = 0.95f, interactionSource = fabInteraction),
                 )
             }
         }
@@ -177,16 +190,18 @@ fun ReleaseItem(release: ReleaseInfo) {
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainer
-            ),
-            shape = RoundedCornerShape(16.dp)
+        val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .liquidGlassCard(
+                    shape = RoundedCornerShape(18.dp),
+                    elevation = 0.dp,
+                    isDark = isDark,
+                )
+                .padding(16.dp),
         ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                MarkdownText(release.description)
-            }
+            MarkdownText(release.description)
         }
     }
 }

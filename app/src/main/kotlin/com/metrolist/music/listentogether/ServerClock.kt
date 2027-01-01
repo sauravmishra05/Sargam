@@ -37,6 +37,18 @@ internal class ServerClock(
     }
 
     @Synchronized
+    fun updateServerTimeOffset(
+        offsetMs: Long,
+        wallClockNowMs: Long,
+    ): Boolean {
+        val localElapsed = elapsedRealtime()
+        val serverNow = wallClockNowMs + offsetMs
+        val wasUnset = serverOffsetMs == null
+        serverOffsetMs = (serverNow - localElapsed).toDouble()
+        return wasUnset
+    }
+
+    @Synchronized
     fun now(): Long? = serverOffsetMs?.let { (elapsedRealtime() + it).toLong() }
 
     fun positionAt(

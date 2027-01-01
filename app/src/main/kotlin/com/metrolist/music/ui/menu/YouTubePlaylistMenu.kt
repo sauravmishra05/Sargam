@@ -88,6 +88,7 @@ import com.metrolist.music.utils.exportYouTubePlaylistAsCSV
 import com.metrolist.music.utils.exportYouTubePlaylistAsM3U
 import com.metrolist.music.utils.getExportFileUri
 import com.metrolist.music.utils.joinByBullet
+import kotlinx.coroutines.CancellationException
 import com.metrolist.music.utils.makeTimeString
 import com.metrolist.music.utils.saveToPublicDocuments
 import kotlinx.coroutines.CoroutineScope
@@ -319,22 +320,20 @@ fun YouTubePlaylistMenu(
     ImportPlaylistDialog(
         isVisible = showImportPlaylistDialog,
         onGetSong = {
-            val allSongs =
-                songs
-                    .ifEmpty {
-                        YouTube
-                            .playlist(playlist.id)
-                            .completed()
-                            .getOrNull()
-                            ?.songs
-                            .orEmpty()
-                    }.map {
-                        it.toMediaMetadata()
+            resolveOnlinePlaylistSongsForImport(
+                preloadedSongs = songs,
+                fetchRemotePlaylistSongs = {
+                    YouTube
+                        .playlist(playlist.id)
+                        .completed()
+                        .map { it.songs }
+                },
+                insertMetadata = { allSongs ->
+                    database.withTransaction {
+                        allSongs.forEach(::insert)
                     }
-            database.withTransaction {
-                allSongs.forEach(::insert)
-            }
-            allSongs.map { it.id }
+                },
+            )
         },
         playlistTitle = playlist.title,
         onDismiss = { showImportPlaylistDialog = false },
@@ -789,6 +788,29 @@ fun YouTubePlaylistMenu(
             },
         )
     }
+}
+
+internal suspend fun resolveOnlinePlaylistSongsForImport(
+    preloadedSongs: List<SongItem>,
+    fetchRemotePlaylistSongs: suspend () -> Result<List<SongItem>>,
+    insertMetadata: suspend (List<MediaMetadata>) -> Unit,
+): List<String> {
+    val resolvedSongs =
+        if (preloadedSongs.isNotEmpty()) {
+            preloadedSongs
+        } else {
+            fetchRemotePlaylistSongs().getOrElse { throwable ->
+                if (throwable is CancellationException) throw throwable
+                throw throwable
+            }
+        }
+
+    val allSongs = resolvedSongs.map { it.toMediaMetadata() }
+    if (allSongs.isEmpty()) {
+        return emptyList()
+    }
+    insertMetadata(allSongs)
+    return allSongs.map { it.id }
 }
 
 private fun shareFile(

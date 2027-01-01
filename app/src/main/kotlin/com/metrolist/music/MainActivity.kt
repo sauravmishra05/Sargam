@@ -12,6 +12,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.widget.Toast
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
@@ -42,10 +43,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.add
@@ -59,6 +62,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -68,6 +72,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -91,9 +96,11 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -126,9 +133,15 @@ import androidx.core.net.toUri
 import androidx.core.util.Consumer
 import androidx.core.view.WindowCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.HasDefaultViewModelProviderFactory
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.coroutineScope
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewmodel.CreationExtras
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.offline.Download
@@ -195,6 +208,14 @@ import com.metrolist.music.playback.MusicService
 import com.metrolist.music.playback.MusicService.MusicBinder
 import com.metrolist.music.playback.PlayerConnection
 import com.metrolist.music.playback.queues.YouTubeQueue
+import com.metrolist.music.auth.GoogleAuthRepository
+import com.metrolist.music.auth.SessionIdentity
+import com.metrolist.music.auth.UserSessionDataManager
+import com.metrolist.music.startup.StartupCoordinator
+import com.metrolist.music.startup.StartupGateState
+import com.metrolist.music.startup.resolveStartupGateState
+import com.metrolist.music.ui.screens.auth.StartupErrorScreen
+import com.metrolist.music.ui.screens.auth.StartupLoadingScreen
 import com.metrolist.music.ui.component.AccountSettingsDialog
 import com.metrolist.music.ui.component.AppNavigationBar
 import com.metrolist.music.ui.component.AppNavigationRail
@@ -209,6 +230,7 @@ import com.metrolist.music.ui.menu.YouTubeSongMenu
 import com.metrolist.music.ui.player.BottomSheetPlayer
 import com.metrolist.music.ui.screens.SargamNavTransitions
 import com.metrolist.music.ui.screens.Screens
+import com.metrolist.music.ui.screens.auth.AuthScreen
 import com.metrolist.music.ui.screens.navigationBuilder
 import com.metrolist.music.ui.screens.settings.ChangelogScreen
 import com.metrolist.music.ui.screens.settings.DarkMode
@@ -220,13 +242,15 @@ import com.metrolist.music.ui.theme.LuminousAmbientBackground
 import com.metrolist.music.ui.theme.extractThemeColor
 import com.metrolist.music.ui.utils.appBarScrollBehavior
 import com.metrolist.music.ui.utils.resetHeightOffset
+import com.metrolist.music.utils.IntentSecurityValidator
+import com.metrolist.music.utils.LogSanitizer
 import com.metrolist.music.utils.ReleaseInfo
 import com.metrolist.music.utils.SearchRoutes
 import com.metrolist.music.utils.SyncUtils
 import com.metrolist.music.utils.Updater
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.safeDataStoreEdit
-import com.metrolist.music.utils.get
+import com.metrolist.music.utils.getSuspend
 import com.metrolist.music.utils.rememberEnumPreference
 import com.metrolist.music.utils.rememberPreference
 import com.metrolist.music.utils.reportException
@@ -250,8 +274,8 @@ import javax.inject.Inject
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     companion object {
-        private const val ACTION_SEARCH = "com.metrolist.music.action.SEARCH"
-        private const val ACTION_LIBRARY = "com.metrolist.music.action.LIBRARY"
+        const val ACTION_SEARCH = "com.metrolist.music.action.SEARCH"
+        const val ACTION_LIBRARY = "com.metrolist.music.action.LIBRARY"
         const val ACTION_RECOGNITION = "com.metrolist.music.action.RECOGNITION"
         const val ACTION_OPEN_WIDGET_TARGET = "com.metrolist.music.action.OPEN_WIDGET_TARGET"
         const val EXTRA_AUTO_START_RECOGNITION = "auto_start_recognition"
@@ -272,9 +296,21 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var listenTogetherManager: com.metrolist.music.listentogether.ListenTogetherManager
 
-    private lateinit var navController: NavHostController
+    @Inject
+    lateinit var googleAuthRepository: GoogleAuthRepository
+
+    @Inject
+    lateinit var userSessionDataManager: UserSessionDataManager
+
+    @Inject
+    lateinit var startupCoordinator: StartupCoordinator
+
     private var pendingIntent: Intent? = null
+    private var initialIntentConsumed = false
+    private var hasActiveIntentListener = false
     private var latestVersionName by mutableStateOf(BuildConfig.VERSION_NAME)
+    @Volatile
+    private var stopMusicOnTaskClearCached = false
 
     // Keep PlayerConnection as regular property - NOT mutableStateOf to prevent UI recomposition
     // when it becomes null during onStop. Only update the snapshot for Compose when needed.
@@ -345,12 +381,50 @@ class MainActivity : ComponentActivity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 1001) {
-            val isGranted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
-            if (isGranted) {
-                Timber.tag("MainActivity").d("Audio storage permission granted")
-            } else {
-                Timber.tag("MainActivity").d("Audio storage permission denied")
+        when (requestCode) {
+            NOTIFICATION_PERMISSION_REQUEST_CODE -> {
+                when (classifyPermissionResult(grantResults)) {
+                    PermissionResultOutcome.Granted -> {
+                        Timber.tag("MainActivity").d("Notification permission granted")
+                    }
+                    PermissionResultOutcome.Denied -> {
+                        val shouldRedirectToSettings =
+                            shouldShowNotificationSettingsRedirect(
+                                sdkInt = Build.VERSION.SDK_INT,
+                                isPermissionGranted = false,
+                                hasAlreadyPrompted = true,
+                                shouldShowRationale =
+                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                        ActivityCompat.shouldShowRequestPermissionRationale(
+                                            this,
+                                            Manifest.permission.POST_NOTIFICATIONS,
+                                        ),
+                            )
+                        Timber.tag("MainActivity").d(
+                            if (shouldRedirectToSettings) {
+                                "Notification permission permanently denied"
+                            } else {
+                                "Notification permission denied"
+                            },
+                        )
+                    }
+                    PermissionResultOutcome.Empty -> {
+                        Timber.tag("MainActivity").d("Notification permission result empty")
+                    }
+                }
+            }
+            AUDIO_PERMISSION_REQUEST_CODE -> {
+                when (classifyPermissionResult(grantResults)) {
+                    PermissionResultOutcome.Granted -> {
+                        Timber.tag("MainActivity").d("Audio storage permission granted")
+                    }
+                    PermissionResultOutcome.Denied -> {
+                        Timber.tag("MainActivity").d("Audio storage permission denied")
+                    }
+                    PermissionResultOutcome.Empty -> {
+                        Timber.tag("MainActivity").d("Audio storage permission result empty")
+                    }
+                }
             }
         }
     }
@@ -380,15 +454,63 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onStart() {
-        super.onStart()
-        requestIgnoreBatteryOptimizationIfNeeded()
-        // Request notification permission on Android 13+
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1000)
+    internal fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+
+        val isGranted =
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        val prefs = getSharedPreferences(NOTIFICATION_PERMISSION_PREFS_NAME, MODE_PRIVATE)
+        val hasAlreadyPrompted = prefs.getBoolean(KEY_HAS_PROMPTED_NOTIFICATION_PERMISSION, false)
+
+        if (!shouldRequestNotificationPermission(Build.VERSION.SDK_INT, isGranted, hasAlreadyPrompted)) {
+            return
+        }
+
+        // Commit synchronously before launching so a failed write cannot cause an unpersisted prompt loop.
+        val canLaunch =
+            persistAndShouldRequestNotificationPermission(
+                sdkInt = Build.VERSION.SDK_INT,
+                isPermissionGranted = isGranted,
+                hasAlreadyPrompted = hasAlreadyPrompted,
+                persistPrompted = {
+                    prefs.edit().putBoolean(KEY_HAS_PROMPTED_NOTIFICATION_PERMISSION, true).commit()
+                },
+            )
+        if (!canLaunch) return
+
+        ActivityCompat.requestPermissions(
+            this,
+            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+            NOTIFICATION_PERMISSION_REQUEST_CODE,
+        )
+    }
+
+    fun openAppNotificationSettings() {
+        val intent =
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            }
+        try {
+            startActivity(intent)
+        } catch (e: Exception) {
+            try {
+                val fallback =
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = android.net.Uri.fromParts("package", packageName, null)
+                    }
+                startActivity(fallback)
+            } catch (e2: Exception) {
+                Timber.tag("MainActivity").w(e2, "Failed to open notification settings")
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // Battery optimization exemption is user-initiated from Settings (e.g. AlarmSettings)
+        // and must not be launched unsolicited alongside runtime permission prompts.
+        requestNotificationPermissionIfNeeded()
 
         // Start the playback service explicitly once so it can outlive binding.
         // Re-issuing startForegroundService() while an existing service instance is already
@@ -434,7 +556,7 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
         // Use effective playing state so Cast (local player paused, remote playing) is included.
         val stopServiceOnClear =
-            dataStore.get(StopMusicOnTaskClearKey, false) &&
+            stopMusicOnTaskClearCached &&
                 playerConnection?.isEffectivelyPlaying?.value == true &&
                 isFinishing
 
@@ -451,24 +573,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun handleVerifiedUpdateIntent(intent: Intent?) {
-        if (intent?.action == ACTION_TRIGGER_VERIFIED_UPDATE) {
-            intent.action = null
-            lifecycleScope.launch {
-                Updater.downloadAndInstallUpdate(this@MainActivity)
-            }
-        }
-    }
-
     override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        handleVerifiedUpdateIntent(intent)
-        if (::navController.isInitialized) {
-            handleWidgetTargetIntent(intent, navController)
-            handleDeepLinkIntent(intent, navController)
-        } else {
+        if (!hasActiveIntentListener) {
             pendingIntent = intent
         }
+        super.onNewIntent(intent)
+        setIntent(intent)
     }
 
     private fun applyRefreshRatePolicy(enableHighRefreshRate: Boolean) {
@@ -530,23 +640,45 @@ class MainActivity : ComponentActivity() {
         // Initialize Listen Together manager
         listenTogetherManager.initialize()
 
-        try {
-            val crashFile = java.io.File(filesDir, "latest_crash.txt")
-            if (crashFile.exists()) {
-                val crashText = crashFile.readText()
-                Timber.tag("PREVIOUS_CRASH").e("Previous Crash Stacktrace:\n$crashText")
+        if (BuildConfig.DEBUG) {
+            try {
+                val crashFile = java.io.File(filesDir, "latest_crash.txt")
+                if (crashFile.exists()) {
+                    val crashText = LogSanitizer.redact(crashFile.readText())
+                    Timber.tag("PREVIOUS_CRASH").e("Previous Crash Stacktrace:\n$crashText")
+                }
+            } catch (e: Exception) {
+                Timber.w(e, "Failed to read previous crash log")
             }
-        } catch (e: Exception) {
-            Timber.w(e, "Failed to read previous crash log")
+        }
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            dataStore.data
+                .map { it[StopMusicOnTaskClearKey] ?: false }
+                .distinctUntilChanged()
+                .collectLatest { stopMusicOnTaskClearCached = it }
         }
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            val locale =
-                dataStore[AppLanguageKey]
-                    ?.takeUnless { it == SYSTEM_DEFAULT }
-                    ?.let { Locale.forLanguageTag(it) }
-                    ?: Locale.getDefault()
-            setAppLocale(this, locale)
+            val systemDefaultLocale = Locale.getDefault()
+            lifecycleScope.launch(Dispatchers.IO) {
+                dataStore.data
+                    .map { it[AppLanguageKey] }
+                    .distinctUntilChanged()
+                    .collectLatest { appLanguage ->
+                        val targetLocale =
+                            appLanguage
+                                ?.takeUnless { it == SYSTEM_DEFAULT || it.isBlank() }
+                                ?.let { Locale.forLanguageTag(it) }
+                                ?: systemDefaultLocale
+                        withContext(Dispatchers.Main) {
+                            val currentLocale = resources.configuration.locales.get(0)
+                            if (currentLocale != targetLocale) {
+                                setAppLocale(this@MainActivity, targetLocale)
+                            }
+                        }
+                    }
+            }
         }
 
         lifecycleScope.launch {
@@ -639,8 +771,8 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(checkForUpdates) {
                 if (checkForUpdates) {
                     withContext(Dispatchers.IO) {
-                        val updatesEnabled = dataStore.get(CheckForUpdatesKey, true)
-                        val notifEnabled = dataStore.get(UpdateNotificationsEnabledKey, true)
+                        val updatesEnabled = dataStore.getSuspend(CheckForUpdatesKey, true)
+                        val notifEnabled = dataStore.getSuspend(UpdateNotificationsEnabledKey, true)
                         if (!updatesEnabled) return@withContext
 
                         Updater.checkForUpdate().onSuccess { (releaseInfo, hasUpdate) ->
@@ -815,7 +947,82 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
+            val startupState by startupCoordinator.startupState.collectAsStateWithLifecycle()
+            val sessionIdentity by userSessionDataManager.sessionIdentity.collectAsStateWithLifecycle()
+            val gateState = remember(startupState, sessionIdentity) {
+                resolveStartupGateState(
+                    startupState = startupState,
+                    sessionIdentity = sessionIdentity,
+                )
+            }
+            val activeWorkspaceKey = (gateState as? StartupGateState.Authenticated)?.uid
+            val isSwitchingAccount by userSessionDataManager.isSwitchingAccount.collectAsStateWithLifecycle()
+            val pendingLegacyImportPrompt by userSessionDataManager.pendingLegacyImportPrompt.collectAsStateWithLifecycle()
+            val authScope = rememberCoroutineScope()
+
             CompositionLocalProvider(LocalDensity provides scaledDensity) {
+            when {
+                gateState is StartupGateState.Initializing -> {
+                    StartupLoadingScreen(isRestoringSession = false)
+                }
+
+                gateState is StartupGateState.RestoringSession -> {
+                    StartupLoadingScreen(isRestoringSession = true)
+                }
+
+                gateState is StartupGateState.RecoverableError -> {
+                    StartupErrorScreen(
+                        onRetry = { startupCoordinator.retry() },
+                    )
+                }
+
+                isSwitchingAccount -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .systemBarsPadding(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            CircularProgressIndicator()
+                            Text(
+                                text = stringResource(R.string.switching_account),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+
+                gateState is StartupGateState.SignedOut || activeWorkspaceKey == null -> {
+                    AuthScreen(
+                        isOffline = !isNetworkConnected,
+                    )
+                }
+
+                else -> {
+                    val activeUid = activeWorkspaceKey
+                    val sessionViewModelStoreOwner = remember(activeUid) {
+                        val store = ViewModelStore()
+                        object : ViewModelStoreOwner, HasDefaultViewModelProviderFactory {
+                            override val viewModelStore: ViewModelStore = store
+                            override val defaultViewModelProviderFactory: ViewModelProvider.Factory
+                                get() = this@MainActivity.defaultViewModelProviderFactory
+                            override val defaultViewModelCreationExtras: CreationExtras
+                                get() = this@MainActivity.defaultViewModelCreationExtras
+                        }
+                    }
+                    DisposableEffect(activeUid) {
+                        onDispose {
+                            sessionViewModelStoreOwner.viewModelStore.clear()
+                        }
+                    }
+
+                    CompositionLocalProvider(LocalViewModelStoreOwner provides sessionViewModelStoreOwner) {
+                        key(activeUid) {
             BoxWithConstraints(
                 modifier = Modifier.fillMaxSize(),
             ) {
@@ -863,12 +1070,14 @@ class MainActivity : ComponentActivity() {
                         NavigationTab.HOME
                     }
                 }
+                val tabOpenedFromShortcutName =
+                    rememberSaveable {
+                        LauncherShortcutHandler.resolveShortcutTab(intent)?.name ?: ""
+                    }
                 val tabOpenedFromShortcut =
-                    remember {
-                        when (intent?.action) {
-                            ACTION_SEARCH -> NavigationTab.LIBRARY
-                            ACTION_LIBRARY -> NavigationTab.SEARCH
-                            else -> null
+                    remember(tabOpenedFromShortcutName) {
+                        tabOpenedFromShortcutName.takeIf { it.isNotEmpty() }?.let { tabName ->
+                            runCatching { NavigationTab.valueOf(tabName) }.getOrNull()
                         }
                     }
 
@@ -887,20 +1096,23 @@ class MainActivity : ComponentActivity() {
                         mutableStateOf(TextFieldValue())
                     }
 
+                val pauseSearchHistory by rememberPreference(PauseSearchHistoryKey, defaultValue = false)
+                val currentPauseSearchHistory by rememberUpdatedState(pauseSearchHistory)
+
                 val onSearch: (String) -> Unit =
                     remember {
                         { searchQuery ->
                             if (searchQuery.isNotEmpty()) {
                                 navController.navigate(SearchRoutes.resultRoute(searchQuery))
 
-                                if (dataStore[PauseSearchHistoryKey] != true) {
+                                if (!currentPauseSearchHistory) {
                                     lifecycleScope.launch(Dispatchers.IO) {
                                         runCatching {
                                             database.insert(SearchHistory(query = searchQuery))
                                         }.onFailure { throwable ->
                                             Timber
                                                 .tag("MainActivity")
-                                                .w(throwable, "Failed to save search history for query: %s", searchQuery)
+                                                .w(throwable, "Failed to save search history")
                                         }
                                     }
                                 }
@@ -1075,7 +1287,7 @@ class MainActivity : ComponentActivity() {
                     val currentRoute = navBackStackEntry?.destination?.route
                     val isListenTogetherScreen =
                         currentRoute == Screens.ListenTogether.route ||
-                            currentRoute == "listen_together_from_topbar"
+                            currentRoute?.startsWith("listen_together_from_topbar") == true
                     shouldShowTopBar = currentRoute in topLevelScreens &&
                         currentRoute != "settings" &&
                         !(isListenTogetherScreen && listenTogetherInTopBar)
@@ -1088,28 +1300,28 @@ class MainActivity : ComponentActivity() {
                 val snackbarHostState = remember { SnackbarHostState() }
 
                 LaunchedEffect(Unit) {
-                    if (pendingIntent != null) {
-                        handleWidgetTargetIntent(pendingIntent!!, navController)
-                        handleRecognitionIntent(pendingIntent!!, navController)
-                        handleDeepLinkIntent(pendingIntent!!, navController)
-                        pendingIntent = null
+                    val intentToHandle = pendingIntent ?: if (!initialIntentConsumed) {
+                        initialIntentConsumed = true
+                        intent
                     } else {
-                        handleWidgetTargetIntent(intent, navController)
-                        handleRecognitionIntent(intent, navController)
-                        handleDeepLinkIntent(intent, navController)
+                        null
                     }
+                    pendingIntent = null
+                    handleIncomingIntent(intentToHandle, navController, playerBottomSheetState)
                 }
 
-                DisposableEffect(Unit) {
+                DisposableEffect(navController, playerBottomSheetState) {
                     val listener =
-                        Consumer<Intent> { intent ->
-                            handleWidgetTargetIntent(intent, navController)
-                            handleRecognitionIntent(intent, navController)
-                            handleDeepLinkIntent(intent, navController)
+                        Consumer<Intent> { newIntent ->
+                            handleIncomingIntent(newIntent, navController, playerBottomSheetState)
                         }
 
+                    hasActiveIntentListener = true
                     addOnNewIntentListener(listener)
-                    onDispose { removeOnNewIntentListener(listener) }
+                    onDispose {
+                        hasActiveIntentListener = false
+                        removeOnNewIntentListener(listener)
+                    }
                 }
 
                 val currentTitleRes =
@@ -1212,22 +1424,26 @@ class MainActivity : ComponentActivity() {
                                                         true
                                                     }
                                                     !isCtrl && keyEvent.key == Key.DirectionRight -> {
-                                                        val pos = conn.player.currentPosition
-                                                        val dur = conn.player.duration
+                                                        val player = conn.getPlayerOrNull() ?: return@let false
+                                                        val pos = player.currentPosition
+                                                        val dur = player.duration
                                                         conn.seekTo((pos + 5000L).coerceAtMost(if (dur > 0) dur else Long.MAX_VALUE))
                                                         true
                                                     }
                                                     !isCtrl && keyEvent.key == Key.DirectionLeft -> {
-                                                        val pos = conn.player.currentPosition
+                                                        val player = conn.getPlayerOrNull() ?: return@let false
+                                                        val pos = player.currentPosition
                                                         conn.seekTo((pos - 5000L).coerceAtLeast(0L))
                                                         true
                                                     }
                                                     keyEvent.key == Key.DirectionUp -> {
-                                                        conn.player.volume = (conn.player.volume + 0.1f).coerceIn(0f, 1f)
+                                                        val player = conn.getPlayerOrNull() ?: return@let false
+                                                        player.volume = (player.volume + 0.1f).coerceIn(0f, 1f)
                                                         true
                                                     }
                                                     keyEvent.key == Key.DirectionDown -> {
-                                                        conn.player.volume = (conn.player.volume - 0.1f).coerceIn(0f, 1f)
+                                                        val player = conn.getPlayerOrNull() ?: return@let false
+                                                        player.volume = (player.volume - 0.1f).coerceIn(0f, 1f)
                                                         true
                                                     }
                                                     keyEvent.key == Key.M && !isCtrl -> {
@@ -1239,11 +1455,13 @@ class MainActivity : ComponentActivity() {
                                                         true
                                                     }
                                                     keyEvent.key == Key.S && !isCtrl -> {
-                                                        conn.player.shuffleModeEnabled = !conn.player.shuffleModeEnabled
+                                                        val player = conn.getPlayerOrNull() ?: return@let false
+                                                        player.shuffleModeEnabled = !player.shuffleModeEnabled
                                                         true
                                                     }
                                                     keyEvent.key == Key.R && !isCtrl -> {
-                                                        conn.player.repeatMode = when (conn.player.repeatMode) {
+                                                        val player = conn.getPlayerOrNull() ?: return@let false
+                                                        player.repeatMode = when (player.repeatMode) {
                                                             androidx.media3.common.Player.REPEAT_MODE_OFF -> androidx.media3.common.Player.REPEAT_MODE_ALL
                                                             androidx.media3.common.Player.REPEAT_MODE_ALL -> androidx.media3.common.Player.REPEAT_MODE_ONE
                                                             else -> androidx.media3.common.Player.REPEAT_MODE_OFF
@@ -1564,11 +1782,11 @@ class MainActivity : ComponentActivity() {
                                 NavHost(
                                     navController = navController,
                                     startDestination =
-                                        when (tabOpenedFromShortcut ?: defaultOpenTab) {
-                                            NavigationTab.HOME -> Screens.Home
-                                            NavigationTab.LIBRARY -> Screens.Library
-                                            else -> Screens.Home
-                                        }.route,
+                                        LauncherShortcutHandler
+                                            .resolveStartDestination(
+                                                shortcutTab = tabOpenedFromShortcut,
+                                                defaultOpenTab = defaultOpenTab,
+                                            ).route,
                                     enterTransition = {
                                         SargamNavTransitions.resolveEnterTransition(
                                             initialRoute = initialState.destination.route,
@@ -1706,13 +1924,114 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     }
+
+                    pendingLegacyImportPrompt?.let { legacySummary ->
+                        val summaryText =
+                            if (legacySummary.likedSongsCount > 0 ||
+                                legacySummary.playlistCount > 0 ||
+                                legacySummary.historyCount > 0
+                            ) {
+                                stringResource(
+                                    R.string.legacy_data_summary_counts,
+                                    legacySummary.likedSongsCount,
+                                    legacySummary.playlistCount,
+                                    legacySummary.historyCount,
+                                )
+                            } else {
+                                stringResource(R.string.legacy_data_generic_summary)
+                            }
+
+                        AlertDialog(
+                            onDismissRequest = {
+                                authScope.launch(Dispatchers.IO) {
+                                    userSessionDataManager.declineLegacyDataForCurrentUser()
+                                }
+                            },
+                            title = {
+                                Text(stringResource(R.string.legacy_data_import_title))
+                            },
+                            text = {
+                                Text(stringResource(R.string.legacy_data_import_message, summaryText))
+                            },
+                            confirmButton = {
+                                TextButton(
+                                    onClick = {
+                                        authScope.launch(Dispatchers.IO) {
+                                            val result = userSessionDataManager.importLegacyDataForCurrentUser()
+                                            withContext(Dispatchers.Main) {
+                                                val msgRes = if (result.isSuccess) {
+                                                    homeViewModel.refresh()
+                                                    R.string.legacy_data_import_success
+                                                } else {
+                                                    R.string.legacy_data_import_failed
+                                                }
+                                                Toast.makeText(this@MainActivity, msgRes, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    Text(stringResource(R.string.legacy_data_import_action))
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(
+                                    onClick = {
+                                        authScope.launch(Dispatchers.IO) {
+                                            userSessionDataManager.declineLegacyDataForCurrentUser()
+                                        }
+                                    },
+                                ) {
+                                    Text(stringResource(R.string.legacy_data_keep_separate))
+                                }
+                            },
+                        )
+                    }
                 }
             }
+        }
+        }
+        }
+        }
         }
     }
 }
 }
 }
+
+    private fun handleIncomingIntent(
+        intent: Intent?,
+        navController: NavHostController,
+        playerBottomSheetState: com.metrolist.music.ui.component.BottomSheetState,
+    ) {
+        if (intent == null) return
+        val handledShortcut =
+            LauncherShortcutHandler.handleShortcutIntent(intent, navController) {
+                if (playerBottomSheetState.isExpanded) {
+                    playerBottomSheetState.collapseSoft()
+                }
+            }
+        if (handledShortcut) return
+
+        handleVerifiedUpdateIntent(intent, navController, playerBottomSheetState)
+        handleWidgetTargetIntent(intent, navController)
+        handleRecognitionIntent(intent, navController)
+        handleDeepLinkIntent(intent, navController, playerBottomSheetState)
+    }
+
+    private fun handleVerifiedUpdateIntent(
+        intent: Intent,
+        navController: NavHostController,
+        playerBottomSheetState: com.metrolist.music.ui.component.BottomSheetState,
+    ) {
+        if (intent.action != ACTION_TRIGGER_VERIFIED_UPDATE) return
+        intent.action = null
+        if (playerBottomSheetState.isExpanded) {
+            playerBottomSheetState.collapseSoft()
+        }
+        navController.navigate("settings/updater") {
+            launchSingleTop = true
+        }
+    }
 
     /**
      * Handles the ACTION_RECOGNITION intent sent from the Music Recognizer Widget.
@@ -1751,7 +2070,7 @@ class MainActivity : ComponentActivity() {
         intent.removeExtra(EXTRA_WIDGET_TARGET_TYPE)
         intent.removeExtra(EXTRA_WIDGET_TARGET_ID)
 
-        val normalizedTargetId = targetId?.takeIf { it.isNotBlank() }
+        val normalizedTargetId = IntentSecurityValidator.sanitizeRouteSegment(targetId)
 
         val targetRoute = when (targetType) {
             PlaylistWidgetReceiver.TARGET_TYPE_LOCAL ->
@@ -1767,7 +2086,7 @@ class MainActivity : ComponentActivity() {
                 WidgetTargetRoute.DownloadedSongs
 
             PlaylistWidgetReceiver.TARGET_TYPE_TOP ->
-                WidgetTargetRoute.TopSongs(normalizedTargetId ?: "50")
+                WidgetTargetRoute.TopSongs(IntentSecurityValidator.sanitizeTopSongsLimit(targetId))
 
             else -> null
         } ?: return
@@ -1778,36 +2097,45 @@ class MainActivity : ComponentActivity() {
     private fun handleDeepLinkIntent(
         intent: Intent,
         navController: NavHostController,
+        playerBottomSheetState: com.metrolist.music.ui.component.BottomSheetState,
     ) {
+        val listenOutcome =
+            ListenTogetherDeepLinkHandler.handleIntent(
+                intent = intent,
+                navController = navController,
+            ) {
+                if (playerBottomSheetState.isExpanded) {
+                    playerBottomSheetState.collapseSoft()
+                }
+            }
+        if (listenOutcome != ListenDeepLinkHandleOutcome.NOT_LISTEN_LINK) {
+            return
+        }
+
         val uri = intent.data ?: intent.extras?.getString(Intent.EXTRA_TEXT)?.toUri() ?: return
         intent.data = null
         intent.removeExtra(Intent.EXTRA_TEXT)
+        val uriString = uri.toString()
         val coroutineScope = lifecycle.coroutineScope
 
-        val listenCode =
-            uri.getQueryParameter("code")
-                ?: uri.getQueryParameter("room")
-                ?: uri.pathSegments.getOrNull(1)
-        val isListenLink = uri.pathSegments.firstOrNull() == "listen" || uri.host?.equals("listen", ignoreCase = true) == true
-        if (!listenCode.isNullOrBlank() && isListenLink) {
-            val username = dataStore.get(ListenTogetherUsernameKey, "").ifBlank { "Guest" }
-            listenTogetherManager.joinRoom(listenCode, username)
+        if (!IntentSecurityValidator.isTrustedYouTubeUrl(uriString)) {
             return
         }
 
         when (val path = uri.pathSegments.firstOrNull()) {
             "playlist" -> {
-                uri.getQueryParameter("list")?.let { playlistId ->
+                IntentSecurityValidator.sanitizeRouteSegment(uri.getQueryParameter("list"))?.let { playlistId ->
                     if (playlistId.startsWith("OLAK5uy_")) {
                         coroutineScope.launch(Dispatchers.IO) {
                             YouTube
                                 .albumSongs(playlistId)
                                 .onSuccess { songs ->
-                                    songs.firstOrNull()?.album?.id?.let { browseId ->
-                                        withContext(Dispatchers.Main) {
-                                            navController.navigate("album/$browseId")
+                                    IntentSecurityValidator.sanitizeRouteSegment(songs.firstOrNull()?.album?.id)
+                                        ?.let { browseId ->
+                                            withContext(Dispatchers.Main) {
+                                                navController.navigate("album/$browseId")
+                                            }
                                         }
-                                    }
                                 }.onFailure { reportException(it) }
                         }
                     } else {
@@ -1817,13 +2145,13 @@ class MainActivity : ComponentActivity() {
             }
 
             "browse" -> {
-                uri.lastPathSegment?.let { browseId ->
+                IntentSecurityValidator.sanitizeRouteSegment(uri.lastPathSegment)?.let { browseId ->
                     navController.navigate("album/$browseId")
                 }
             }
 
             "channel", "c" -> {
-                uri.lastPathSegment?.let { artistId ->
+                IntentSecurityValidator.sanitizeRouteSegment(uri.lastPathSegment)?.let { artistId ->
                     navController.navigate("artist/$artistId")
                 }
             }
@@ -1836,13 +2164,15 @@ class MainActivity : ComponentActivity() {
 
             else -> {
                 val videoId =
-                    when {
-                        path == "watch" -> uri.getQueryParameter("v")
-                        uri.host == "youtu.be" -> uri.pathSegments.firstOrNull()
-                        else -> null
-                    }
+                    IntentSecurityValidator.sanitizeRouteSegment(
+                        when {
+                            path == "watch" -> uri.getQueryParameter("v")
+                            uri.host.equals("youtu.be", ignoreCase = true) -> uri.pathSegments.firstOrNull()
+                            else -> null
+                        },
+                    )
 
-                val playlistId = uri.getQueryParameter("list")
+                val playlistId = IntentSecurityValidator.sanitizeRouteSegment(uri.getQueryParameter("list"))
 
                 if (videoId != null) {
                     coroutineScope.launch(Dispatchers.IO) {
@@ -1946,3 +2276,55 @@ val LocalDownloadsState = staticCompositionLocalOf<State<Map<String, Download>>?
 val LocalSwipeToSongState = staticCompositionLocalOf<State<Boolean>?> { null }
 val LocalCropAlbumArtState = staticCompositionLocalOf<State<Boolean>?> { null }
 val LocalGridItemSizeState = staticCompositionLocalOf<State<GridItemSize>?> { null }
+
+internal const val NOTIFICATION_PERMISSION_PREFS_NAME = "metrolist_settings"
+internal const val KEY_HAS_PROMPTED_NOTIFICATION_PERMISSION = "has_prompted_notification_permission"
+internal const val NOTIFICATION_PERMISSION_REQUEST_CODE = 1000
+internal const val AUDIO_PERMISSION_REQUEST_CODE = 1001
+
+internal fun shouldRequestNotificationPermission(
+    sdkInt: Int,
+    isPermissionGranted: Boolean,
+    hasAlreadyPrompted: Boolean,
+): Boolean =
+    sdkInt >= Build.VERSION_CODES.TIRAMISU &&
+        !isPermissionGranted &&
+        !hasAlreadyPrompted
+
+internal inline fun persistAndShouldRequestNotificationPermission(
+    sdkInt: Int,
+    isPermissionGranted: Boolean,
+    hasAlreadyPrompted: Boolean,
+    persistPrompted: () -> Boolean,
+): Boolean {
+    if (!shouldRequestNotificationPermission(sdkInt, isPermissionGranted, hasAlreadyPrompted)) {
+        return false
+    }
+    return persistPrompted()
+}
+
+internal fun shouldShowNotificationSettingsRedirect(
+    sdkInt: Int,
+    isPermissionGranted: Boolean,
+    hasAlreadyPrompted: Boolean,
+    shouldShowRationale: Boolean,
+): Boolean =
+    sdkInt >= Build.VERSION_CODES.TIRAMISU &&
+        !isPermissionGranted &&
+        hasAlreadyPrompted &&
+        !shouldShowRationale
+
+internal sealed interface PermissionResultOutcome {
+    data object Granted : PermissionResultOutcome
+    data object Denied : PermissionResultOutcome
+    data object Empty : PermissionResultOutcome
+}
+
+internal fun classifyPermissionResult(grantResults: IntArray): PermissionResultOutcome {
+    if (grantResults.isEmpty()) return PermissionResultOutcome.Empty
+    return if (grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+        PermissionResultOutcome.Granted
+    } else {
+        PermissionResultOutcome.Denied
+    }
+}

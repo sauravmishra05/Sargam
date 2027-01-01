@@ -62,7 +62,8 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import com.metrolist.music.ui.component.SargamEmptyState
+import com.metrolist.music.ui.component.SargamTopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -96,12 +97,13 @@ import com.metrolist.music.constants.ListenTogetherUsernameKey
 import com.metrolist.music.listentogether.ConnectionState
 import com.metrolist.music.listentogether.JoinRequestPayload
 import com.metrolist.music.listentogether.ListenTogetherEvent
-import com.metrolist.music.listentogether.RoomRole
+import com.metrolist.music.listentogether.ListenTogetherNotice
 import com.metrolist.music.listentogether.SuggestionReceivedPayload
 import com.metrolist.music.listentogether.UserInfo
 import com.metrolist.music.ui.component.DefaultDialog
 import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.utils.backToMain
+import com.metrolist.music.utils.IntentSecurityValidator
 import com.metrolist.music.utils.rememberPreference
 import kotlinx.coroutines.launch
 import androidx.compose.material3.IconButton as MaterialIconButton
@@ -111,6 +113,8 @@ import androidx.compose.material3.IconButton as MaterialIconButton
 fun ListenTogetherScreen(
     navController: NavController,
     showTopBar: Boolean = false,
+    initialInviteCode: String? = null,
+    invalidInviteLink: Boolean = false,
 ) {
     val context = LocalContext.current
     val listenTogetherManager = LocalListenTogetherManager.current
@@ -122,9 +126,21 @@ fun ListenTogetherScreen(
         return
     }
 
+    val sanitizedInviteCode =
+        remember(initialInviteCode) {
+            initialInviteCode
+                ?.trim()
+                ?.uppercase()
+                ?.takeIf { IntentSecurityValidator.isValidListenRoomCode(it) }
+        }
+
     val connectionState by listenTogetherManager.connectionState.collectAsStateWithLifecycle()
+    val connectionError by listenTogetherManager.connectionError.collectAsStateWithLifecycle()
+    val statusNotice by listenTogetherManager.statusNotice.collectAsStateWithLifecycle()
+    val reconnectProgress by listenTogetherManager.reconnectProgress.collectAsStateWithLifecycle()
     val roomState by listenTogetherManager.roomState.collectAsStateWithLifecycle()
     val userId by listenTogetherManager.userId.collectAsStateWithLifecycle()
+    val isAuthenticated by listenTogetherManager.isAuthenticated.collectAsStateWithLifecycle()
     val pendingJoinRequests by listenTogetherManager.pendingJoinRequests.collectAsStateWithLifecycle()
     val pendingSuggestions by listenTogetherManager.pendingSuggestions.collectAsStateWithLifecycle()
 
@@ -133,7 +149,8 @@ fun ListenTogetherScreen(
 
     var savedUsername by rememberPreference(ListenTogetherUsernameKey, "")
     val accountNamePref by rememberPreference(AccountNameKey, "")
-    var roomCodeInput by rememberSaveable { mutableStateOf("") }
+    var roomCodeInput by rememberSaveable { mutableStateOf(sanitizedInviteCode.orEmpty()) }
+    var pendingInviteCode by rememberSaveable { mutableStateOf(sanitizedInviteCode) }
     var usernameInput by rememberSaveable { mutableStateOf(savedUsername.ifBlank { accountNamePref.takeIf { it != "Guest" }.orEmpty() }) }
 
     var isCreatingRoom by rememberSaveable { mutableStateOf(false) }
@@ -144,12 +161,41 @@ fun ListenTogetherScreen(
     var selectedUsername by rememberSaveable { mutableStateOf<String?>(null) }
 
     val waitingForApprovalText = stringResource(R.string.waiting_for_approval)
+    val creatingRoomText = stringResource(R.string.creating_room)
     val invalidRoomCodeText = stringResource(R.string.invalid_room_code)
+    val invalidInviteLinkText = stringResource(R.string.listen_together_invite_invalid)
     val joinRequestDeniedText = stringResource(R.string.join_request_denied)
+    val userBlockedByHostText = stringResource(R.string.user_blocked_by_host)
+
+    LaunchedEffect(sanitizedInviteCode, invalidInviteLink) {
+        if (!sanitizedInviteCode.isNullOrBlank()) {
+            pendingInviteCode = sanitizedInviteCode
+            joinErrorMessage = null
+            if (!listenTogetherManager.isInRoom) {
+                roomCodeInput = sanitizedInviteCode
+            }
+        } else if (invalidInviteLink) {
+            pendingInviteCode = null
+            joinErrorMessage = invalidInviteLinkText
+        }
+    }
 
     LaunchedEffect(savedUsername, accountNamePref) {
         if (usernameInput.isBlank()) {
             usernameInput = savedUsername.ifBlank { accountNamePref.takeIf { it != "Guest" }.orEmpty() }
+        }
+    }
+
+    LaunchedEffect(connectionState, isAuthenticated) {
+        if (
+            (!isAuthenticated ||
+                connectionState == ConnectionState.NOT_CONFIGURED ||
+                connectionState == ConnectionState.ERROR ||
+                connectionState == ConnectionState.DISCONNECTED) &&
+            roomState == null
+        ) {
+            isCreatingRoom = false
+            isJoiningRoom = false
         }
     }
 
@@ -160,7 +206,7 @@ fun ListenTogetherScreen(
                     val reason = event.reason
                     joinErrorMessage =
                         when {
-                            reason.isNullOrBlank() -> joinRequestDeniedText
+                            reason.isBlank() -> joinRequestDeniedText
                             reason.contains("invalid", ignoreCase = true) -> invalidRoomCodeText
                             else -> "$joinRequestDeniedText: $reason"
                         }
@@ -170,17 +216,60 @@ fun ListenTogetherScreen(
 
                 is ListenTogetherEvent.JoinApproved -> {
                     isJoiningRoom = false
+                    isCreatingRoom = false
                     joinErrorMessage = null
                 }
 
                 is ListenTogetherEvent.RoomCreated -> {
                     isCreatingRoom = false
+                    isJoiningRoom = false
+                    joinErrorMessage = null
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                     val clip = android.content.ClipData.newPlainText("ListenTogetherRoom", event.roomCode)
                     clipboard.setPrimaryClip(clip)
                 }
 
-                else -> {}
+                is ListenTogetherEvent.ConnectionError -> {
+                    isCreatingRoom = false
+                    isJoiningRoom = false
+                    joinErrorMessage = event.error
+                }
+
+                is ListenTogetherEvent.ServerError -> {
+                    isCreatingRoom = false
+                    isJoiningRoom = false
+                    joinErrorMessage = event.message
+                }
+
+                is ListenTogetherEvent.SessionExpired -> {
+                    isCreatingRoom = false
+                    isJoiningRoom = false
+                    joinErrorMessage = event.reason
+                }
+
+                is ListenTogetherEvent.RoomClosed -> {
+                    isCreatingRoom = false
+                    isJoiningRoom = false
+                    joinErrorMessage = event.reason
+                }
+
+                is ListenTogetherEvent.Kicked -> {
+                    isCreatingRoom = false
+                    isJoiningRoom = false
+                    joinErrorMessage = event.reason
+                }
+
+                is ListenTogetherEvent.NotConfigured -> {
+                    isCreatingRoom = false
+                    isJoiningRoom = false
+                }
+
+                is ListenTogetherEvent.Disconnected -> {
+                    isCreatingRoom = false
+                    isJoiningRoom = false
+                }
+
+                else -> Unit
             }
         }
     }
@@ -203,7 +292,7 @@ fun ListenTogetherScreen(
                 selectedUserForMenu?.let { userId ->
                     selectedUsername?.let { username ->
                         listenTogetherManager.blockUser(username)
-                        listenTogetherManager.kickUser(userId, R.string.user_blocked_by_host.toString())
+                        listenTogetherManager.kickUser(userId, userBlockedByHostText)
                     }
                 }
                 selectedUserForMenu = null
@@ -262,10 +351,27 @@ fun ListenTogetherScreen(
         item {
             ConnectionStatusCard(
                 connectionState = connectionState,
+                connectionError = connectionError,
+                reconnectProgress = reconnectProgress,
                 onConnect = { listenTogetherManager.connect() },
                 onDisconnect = { listenTogetherManager.disconnect() },
                 onReconnect = { listenTogetherManager.forceReconnect() },
+                onConfigureServer = { navController.navigate("settings/integrations/listen_together") },
             )
+        }
+
+        statusNotice?.let { notice ->
+            item {
+                ListenTogetherNoticeBanner(
+                    notice = notice,
+                    onRetry = {
+                        listenTogetherManager.clearStatusNotice()
+                        listenTogetherManager.connect()
+                    },
+                    onConfigureServer = { navController.navigate("settings/integrations/listen_together") },
+                    onDismiss = { listenTogetherManager.clearStatusNotice() },
+                )
+            }
         }
 
         if (connectionState == ConnectionState.CONNECTED && !isInRoom) {
@@ -281,6 +387,32 @@ fun ListenTogetherScreen(
         }
 
         if (isInRoom) {
+            val activeInvite = pendingInviteCode
+            if (activeInvite != null && activeInvite != roomState?.roomCode) {
+                item {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.listen_together_invite_already_in_room, activeInvite),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { pendingInviteCode = null }) {
+                                Text(stringResource(R.string.listen_together_dismiss))
+                            }
+                        }
+                    }
+                }
+            }
             // Room status card
             roomState?.let { room ->
                 item {
@@ -354,7 +486,54 @@ fun ListenTogetherScreen(
                     }
                 }
             }
+        } else if (!isAuthenticated) {
+            pendingInviteCode?.let { invite ->
+                item {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.listen_together_invite_auth_required, invite),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    }
+                }
+            }
+            item {
+                AuthRequiredCard(
+                    onSignIn = { },
+                )
+            }
         } else {
+            pendingInviteCode?.let { invite ->
+                item {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.listen_together_invite_banner, invite),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { pendingInviteCode = null }) {
+                                Text(stringResource(R.string.listen_together_dismiss))
+                            }
+                        }
+                    }
+                }
+            }
             // Join/Create room section
             item {
                 JoinCreateRoomSection(
@@ -363,20 +542,28 @@ fun ListenTogetherScreen(
                     roomCodeInput = roomCodeInput,
                     onRoomCodeChange = { roomCodeInput = it },
                     savedUsername = savedUsername,
+                    isConfigured = connectionState != ConnectionState.NOT_CONFIGURED,
+                    isCreatingRoom = isCreatingRoom,
                     isJoiningRoom = isJoiningRoom,
                     joinErrorMessage = joinErrorMessage,
+                    creatingRoomText = creatingRoomText,
                     waitingForApprovalText = waitingForApprovalText,
                     bringIntoViewRequester = bringIntoViewRequester,
+                    onConfigureServer = { navController.navigate("settings/integrations/listen_together") },
+                    onCancelPending = {
+                        listenTogetherManager.cancelPendingRoomAction()
+                        isCreatingRoom = false
+                        isJoiningRoom = false
+                    },
                     onCreateRoom = {
                         val username = usernameInput.takeIf { it.isNotBlank() } ?: savedUsername
                         val finalUsername = username.trim()
                         if (finalUsername.isNotBlank()) {
                             savedUsername = finalUsername
-                            Toast.makeText(context, R.string.creating_room, Toast.LENGTH_SHORT).show()
                             isCreatingRoom = true
                             isJoiningRoom = false
                             joinErrorMessage = null
-                            listenTogetherManager.connect()
+                            listenTogetherManager.clearStatusNotice()
                             listenTogetherManager.createRoom(finalUsername)
                         } else {
                             Toast.makeText(context, R.string.error_username_empty, Toast.LENGTH_SHORT).show()
@@ -396,7 +583,7 @@ fun ListenTogetherScreen(
                             isJoiningRoom = true
                             isCreatingRoom = false
                             joinErrorMessage = null
-                            listenTogetherManager.connect()
+                            listenTogetherManager.clearStatusNotice()
                             listenTogetherManager.joinRoom(roomCodeInput, finalUsername)
                         } else {
                             Toast.makeText(context, R.string.error_username_empty, Toast.LENGTH_SHORT).show()
@@ -420,19 +607,10 @@ fun ListenTogetherScreen(
     }
 
     if (shouldShowTopBar) {
-        TopAppBar(
-            title = { Text(stringResource(R.string.together)) },
-            navigationIcon = {
-                IconButton(
-                    onClick = navController::navigateUp,
-                    onLongClick = navController::backToMain,
-                ) {
-                    Icon(
-                        painterResource(R.drawable.arrow_back),
-                        contentDescription = null,
-                    )
-                }
-            },
+        SargamTopAppBar(
+            title = stringResource(R.string.together),
+            onNavigateUp = navController::navigateUp,
+            onNavigateUpLongClick = navController::backToMain,
         )
     }
 }
@@ -443,31 +621,11 @@ private fun NotConfiguredContent() {
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center,
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(24.dp),
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.group),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(64.dp),
-            )
-            Spacer(modifier = Modifier.height(16.dp))
-            Text(
-                text = stringResource(R.string.listen_together),
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = stringResource(R.string.listen_together_not_configured),
-                style = MaterialTheme.typography.bodyLarge,
-                textAlign = TextAlign.Center,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        SargamEmptyState(
+            icon = R.drawable.group,
+            title = stringResource(R.string.listen_together),
+            subtitle = stringResource(R.string.listen_together_not_configured),
+        )
     }
 }
 
@@ -514,9 +672,12 @@ private fun HeaderSection(isInRoom: Boolean = false) {
 @Composable
 private fun ConnectionStatusCard(
     connectionState: ConnectionState,
+    connectionError: String?,
+    reconnectProgress: Pair<Int, Int>?,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
     onReconnect: () -> Unit,
+    onConfigureServer: () -> Unit,
 ) {
     Card(
         modifier =
@@ -537,7 +698,7 @@ private fun ConnectionStatusCard(
                         ConnectionState.CONNECTED -> MaterialTheme.colorScheme.primaryContainer
                         ConnectionState.CONNECTING, ConnectionState.RECONNECTING -> MaterialTheme.colorScheme.secondaryContainer
                         ConnectionState.ERROR -> MaterialTheme.colorScheme.errorContainer
-                        ConnectionState.DISCONNECTED -> MaterialTheme.colorScheme.surfaceContainerHigh
+                        ConnectionState.NOT_CONFIGURED, ConnectionState.DISCONNECTED -> MaterialTheme.colorScheme.surfaceContainerHigh
                     },
             ),
     ) {
@@ -561,7 +722,7 @@ private fun ConnectionStatusCard(
                                         ConnectionState.CONNECTED -> MaterialTheme.colorScheme.primary
                                         ConnectionState.CONNECTING, ConnectionState.RECONNECTING -> MaterialTheme.colorScheme.tertiary
                                         ConnectionState.ERROR -> MaterialTheme.colorScheme.error
-                                        ConnectionState.DISCONNECTED -> MaterialTheme.colorScheme.outline
+                                        ConnectionState.NOT_CONFIGURED, ConnectionState.DISCONNECTED -> MaterialTheme.colorScheme.outline
                                     },
                             ),
                 )
@@ -569,9 +730,14 @@ private fun ConnectionStatusCard(
                 Text(
                     text =
                         when (connectionState) {
+                            ConnectionState.NOT_CONFIGURED -> stringResource(R.string.listen_together_not_configured_short)
                             ConnectionState.CONNECTED -> stringResource(R.string.listen_together_connected)
                             ConnectionState.CONNECTING -> stringResource(R.string.listen_together_connecting)
-                            ConnectionState.RECONNECTING -> stringResource(R.string.listen_together_reconnecting)
+                            ConnectionState.RECONNECTING -> {
+                                reconnectProgress?.let { (attempt, max) ->
+                                    stringResource(R.string.listen_together_reconnecting_progress, attempt, max)
+                                } ?: stringResource(R.string.listen_together_reconnecting)
+                            }
                             ConnectionState.ERROR -> stringResource(R.string.listen_together_error)
                             ConnectionState.DISCONNECTED -> stringResource(R.string.listen_together_disconnected)
                         },
@@ -582,8 +748,31 @@ private fun ConnectionStatusCard(
                             ConnectionState.CONNECTED -> MaterialTheme.colorScheme.primary
                             ConnectionState.CONNECTING, ConnectionState.RECONNECTING -> MaterialTheme.colorScheme.tertiary
                             ConnectionState.ERROR -> MaterialTheme.colorScheme.error
-                            ConnectionState.DISCONNECTED -> MaterialTheme.colorScheme.onSurfaceVariant
+                            ConnectionState.NOT_CONFIGURED, ConnectionState.DISCONNECTED -> MaterialTheme.colorScheme.onSurfaceVariant
                         },
+                )
+            }
+
+            if (connectionState == ConnectionState.NOT_CONFIGURED) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.listen_together_not_configured),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            } else if ((connectionState == ConnectionState.ERROR || connectionState == ConnectionState.RECONNECTING) && !connectionError.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = connectionError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color =
+                        if (connectionState == ConnectionState.ERROR) {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        },
+                    textAlign = TextAlign.Center,
                 )
             }
 
@@ -604,42 +793,138 @@ private fun ConnectionStatusCard(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                if (connectionState == ConnectionState.DISCONNECTED || connectionState == ConnectionState.ERROR) {
-                    Button(
-                        onClick = onConnect,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
-                        colors =
-                            ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                            ),
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.link),
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.connect), fontWeight = FontWeight.SemiBold)
+                when (connectionState) {
+                    ConnectionState.NOT_CONFIGURED -> {
+                        Button(
+                            onClick = onConfigureServer,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.settings),
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.listen_together_configure_server), fontWeight = FontWeight.SemiBold)
+                        }
                     }
-                } else {
-                    Button(
-                        onClick = onDisconnect,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
-                        colors =
-                            ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                            ),
-                    ) {
-                        Text(stringResource(R.string.disconnect), fontWeight = FontWeight.SemiBold)
+
+                    ConnectionState.DISCONNECTED -> {
+                        Button(
+                            onClick = onConnect,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.link),
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.connect), fontWeight = FontWeight.SemiBold)
+                        }
                     }
-                    FilledTonalButton(
-                        onClick = onReconnect,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Text("Reconnect", fontWeight = FontWeight.SemiBold)
+
+                    ConnectionState.ERROR -> {
+                        Button(
+                            onClick = onConnect,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text(stringResource(R.string.listen_together_retry), fontWeight = FontWeight.SemiBold)
+                        }
+                        FilledTonalButton(
+                            onClick = onConfigureServer,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text(stringResource(R.string.listen_together_configure_server), fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    ConnectionState.CONNECTED,
+                    ConnectionState.CONNECTING,
+                    ConnectionState.RECONNECTING,
+                    -> {
+                        Button(
+                            onClick = onDisconnect,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text(stringResource(R.string.disconnect), fontWeight = FontWeight.SemiBold)
+                        }
+                        FilledTonalButton(
+                            onClick = onReconnect,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text(stringResource(R.string.resync), fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ListenTogetherNoticeBanner(
+    notice: ListenTogetherNotice,
+    onRetry: () -> Unit,
+    onConfigureServer: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val (titleRes, message) =
+        when (notice) {
+            is ListenTogetherNotice.ConnectionFailed -> R.string.listen_together_connection_failed to notice.message
+            is ListenTogetherNotice.SessionExpired -> R.string.listen_together_session_expired to notice.message
+            is ListenTogetherNotice.RoomClosed -> R.string.listen_together_room_closed to notice.reason
+            is ListenTogetherNotice.Kicked -> R.string.listen_together_room_closed to notice.reason
+        }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    painter = painterResource(R.drawable.error),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(titleRes),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.listen_together_dismiss))
+                }
+                if (notice is ListenTogetherNotice.ConnectionFailed) {
+                    TextButton(onClick = onConfigureServer) {
+                        Text(stringResource(R.string.listen_together_configure_server))
+                    }
+                    TextButton(onClick = onRetry) {
+                        Text(stringResource(R.string.listen_together_retry))
                     }
                 }
             }
@@ -1081,14 +1366,21 @@ private fun JoinCreateRoomSection(
     roomCodeInput: String,
     onRoomCodeChange: (String) -> Unit,
     savedUsername: String,
+    isConfigured: Boolean,
+    isCreatingRoom: Boolean,
     isJoiningRoom: Boolean,
     joinErrorMessage: String?,
+    creatingRoomText: String,
     waitingForApprovalText: String,
     bringIntoViewRequester: BringIntoViewRequester,
+    onConfigureServer: () -> Unit,
+    onCancelPending: () -> Unit,
     onCreateRoom: () -> Unit,
     onJoinRoom: () -> Unit,
     onFieldFocused: () -> Unit = {},
 ) {
+    val isPending = isCreatingRoom || isJoiningRoom
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
@@ -1105,6 +1397,32 @@ private fun JoinCreateRoomSection(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            if (!isConfigured) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.listen_together_not_configured),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FilledTonalButton(
+                            onClick = onConfigureServer,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text(stringResource(R.string.listen_together_configure_server))
+                        }
+                    }
+                }
+            }
+
             // Username input
             OutlinedTextField(
                 value = usernameInput,
@@ -1143,7 +1461,7 @@ private fun JoinCreateRoomSection(
             // Room code input
             OutlinedTextField(
                 value = roomCodeInput,
-                onValueChange = { if (it.length <= 8) onRoomCodeChange(it.uppercase()) },
+                onValueChange = { if (it.length <= 10) onRoomCodeChange(it.uppercase()) },
                 label = { Text(stringResource(R.string.room_code)) },
                 placeholder = { Text(stringResource(R.string.enter_room_code)) },
                 leadingIcon = {
@@ -1176,9 +1494,9 @@ private fun JoinCreateRoomSection(
                         .onFocusChanged { if (it.isFocused) onFieldFocused() },
             )
 
-            // Waiting for approval indicator
+            // Pending create/join progress indicator
             AnimatedVisibility(
-                visible = isJoiningRoom,
+                visible = isPending,
                 enter = fadeIn() + slideInVertically(),
                 exit = fadeOut() + slideOutVertically(),
             ) {
@@ -1189,25 +1507,32 @@ private fun JoinCreateRoomSection(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         modifier =
                             Modifier
                                 .fillMaxWidth()
-                                .padding(16.dp),
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                     ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = waitingForApprovalText,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            fontWeight = FontWeight.Medium,
-                            textAlign = TextAlign.Center,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = if (isCreatingRoom) creatingRoomText else waitingForApprovalText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                        TextButton(onClick = onCancelPending) {
+                            Text(stringResource(android.R.string.cancel))
+                        }
                     }
                 }
             }
@@ -1251,14 +1576,14 @@ private fun JoinCreateRoomSection(
 
             // Action buttons
             val hasUsername = usernameInput.trim().isNotBlank() || savedUsername.isNotBlank()
-            val hasRoomCode = roomCodeInput.length == 8
+            val hasRoomCode = IntentSecurityValidator.isValidListenRoomCode(roomCodeInput)
 
-            // Create Room button - visible when username is provided
-            AnimatedVisibility(visible = hasUsername && !hasRoomCode) {
+            // Create Room button - visible when username is provided and room code is blank
+            AnimatedVisibility(visible = hasUsername && roomCodeInput.isBlank()) {
                 Button(
                     onClick = onCreateRoom,
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = hasUsername,
+                    enabled = isConfigured && hasUsername && !isPending,
                     shape = RoundedCornerShape(16.dp),
                     colors =
                         ButtonDefaults.buttonColors(
@@ -1280,7 +1605,7 @@ private fun JoinCreateRoomSection(
                 Button(
                     onClick = onJoinRoom,
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = hasUsername && hasRoomCode,
+                    enabled = isConfigured && hasUsername && hasRoomCode && !isPending,
                     shape = RoundedCornerShape(16.dp),
                     colors =
                         ButtonDefaults.buttonColors(
@@ -1490,6 +1815,61 @@ private fun UserActionDialog(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AuthRequiredCard(
+    onSignIn: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        colors =
+            CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            ),
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.person),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(36.dp),
+            )
+            Text(
+                text = stringResource(R.string.listen_together_auth_required_short),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = stringResource(R.string.listen_together_auth_required),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            Button(
+                onClick = onSignIn,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.login),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.listen_together_sign_in), fontWeight = FontWeight.SemiBold)
             }
         }
     }

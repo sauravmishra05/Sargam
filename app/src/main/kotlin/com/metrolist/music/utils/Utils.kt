@@ -8,6 +8,7 @@ package com.metrolist.music.utils
 import android.content.Context
 import android.content.res.Configuration
 import com.metrolist.music.R
+import timber.log.Timber
 import java.util.Locale
 
 fun getArtistSeparator(context: Context): String = " ${context.getString(R.string.and)} "
@@ -23,7 +24,7 @@ fun <T> List<T>.joinToArtistString(
 }
 
 fun reportException(throwable: Throwable) {
-    throwable.printStackTrace()
+    Timber.w(throwable, "Reported exception: %s", throwable::class.java.simpleName)
 }
 
 @Suppress("DEPRECATION")

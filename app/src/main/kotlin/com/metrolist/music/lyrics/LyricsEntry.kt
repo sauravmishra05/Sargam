@@ -5,8 +5,11 @@
 
 package com.metrolist.music.lyrics
 
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import kotlinx.coroutines.flow.MutableStateFlow
 
+@Immutable
 data class WordTimestamp(
     val text: String,
     val startTime: Double,
@@ -14,6 +17,7 @@ data class WordTimestamp(
     val hasTrailingSpace: Boolean = true
 )
 
+@Stable
 data class LyricsEntry(
     val time: Long,
     val text: String,
@@ -23,7 +27,7 @@ data class LyricsEntry(
     val agent: String? = null,
     val isBackground: Boolean = false
 ) : Comparable<LyricsEntry> {
-    override fun compareTo(other: LyricsEntry): Int = (time - other.time).toInt()
+    override fun compareTo(other: LyricsEntry): Int = time.compareTo(other.time)
 
     companion object {
         val HEAD_LYRICS_ENTRY = LyricsEntry(0L, "")

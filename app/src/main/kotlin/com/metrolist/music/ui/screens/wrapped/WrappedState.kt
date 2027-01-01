@@ -11,6 +11,8 @@ import com.metrolist.music.db.entities.Artist
 import com.metrolist.music.db.entities.SongWithStats
 
 data class WrappedState(
+    val year: Int = WrappedConstants.resolveWrappedYear(),
+    val dateRangeText: String = WrappedConstants.formatDateRange(year),
     val accountInfo: AccountInfo? = null,
     val totalMinutes: Long = 0,
     val topSongs: List<SongWithStats> = emptyList(),

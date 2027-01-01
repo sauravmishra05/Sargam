@@ -6,7 +6,6 @@
 package com.metrolist.music.ui.screens.search
 
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -36,13 +35,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.metrolist.music.LocalNavController
@@ -59,11 +57,12 @@ import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.ui.component.AlbumListItem
 import com.metrolist.music.ui.component.ArtistListItem
 import com.metrolist.music.ui.component.ChipsRow
-import com.metrolist.music.ui.component.EmptyPlaceholder
 import com.metrolist.music.ui.component.LocalMenuState
 import com.metrolist.music.ui.component.PlaylistListItem
+import com.metrolist.music.ui.component.SargamEmptyState
 import com.metrolist.music.ui.component.SongListItem
 import com.metrolist.music.ui.menu.SongMenu
+import com.metrolist.music.ui.theme.SargamEmeraldAccent
 import com.metrolist.music.viewmodels.LocalFilter
 import com.metrolist.music.viewmodels.LocalSearchViewModel
 import kotlinx.coroutines.flow.drop
@@ -106,11 +105,13 @@ fun LocalSearchScreen(
     val configuration = LocalWindowInfo.current
     val isLandscape = configuration.containerSize.width > configuration.containerSize.height
 
+    val isDark = pureBlack || MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val accentColor = if (isDark) SargamEmeraldAccent else MaterialTheme.colorScheme.primary
+
     Column(
         modifier =
             Modifier
                 .fillMaxSize()
-                .background(if (pureBlack) Color.Black else MaterialTheme.colorScheme.background)
                 .let { base ->
                     if (isLandscape) {
                         base.windowInsetsPadding(
@@ -166,13 +167,15 @@ fun LocalSearchScreen(
                                             LocalFilter.ALL -> error("")
                                         },
                                     ),
-                                style = MaterialTheme.typography.titleLarge,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = accentColor,
                                 modifier = Modifier.weight(1f),
                             )
 
                             Icon(
                                 painter = painterResource(R.drawable.navigate_next),
                                 contentDescription = null,
+                                tint = accentColor,
                             )
                         }
                     }
@@ -207,7 +210,7 @@ fun LocalSearchScreen(
                                     ) {
                                         Icon(
                                             painter = painterResource(R.drawable.more_vert),
-                                            contentDescription = null,
+                                            contentDescription = stringResource(R.string.more_options),
                                         )
                                     }
                                 },
@@ -291,9 +294,9 @@ fun LocalSearchScreen(
 
             if (result.query.isNotEmpty() && result.map.isEmpty()) {
                 item(key = "no_result") {
-                    EmptyPlaceholder(
+                    SargamEmptyState(
                         icon = R.drawable.search,
-                        text = stringResource(R.string.no_results_found),
+                        title = stringResource(R.string.no_results_found),
                     )
                 }
             }

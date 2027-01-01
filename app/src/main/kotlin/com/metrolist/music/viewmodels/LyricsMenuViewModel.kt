@@ -16,7 +16,10 @@ import com.metrolist.music.lyrics.LyricsHelper
 import com.metrolist.music.lyrics.LyricsResult
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.utils.NetworkConnectivityObserver
+import com.metrolist.music.utils.reportException
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,18 +27,42 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 
 @HiltViewModel
-class LyricsMenuViewModel
-@Inject
-constructor(
+class LyricsMenuViewModel internal constructor(
     private val lyricsHelper: LyricsHelper,
     val database: MusicDatabase,
     private val networkConnectivity: NetworkConnectivityObserver,
+    private val ioDispatcher: CoroutineDispatcher,
+    private val fetchAllLyrics: suspend (
+        mediaId: String,
+        title: String,
+        artist: String,
+        duration: Int,
+        album: String?,
+        callback: (LyricsResult) -> Unit,
+    ) -> Unit,
 ) : ViewModel() {
+    @Inject
+    constructor(
+        lyricsHelper: LyricsHelper,
+        database: MusicDatabase,
+        networkConnectivity: NetworkConnectivityObserver,
+    ) : this(
+        lyricsHelper = lyricsHelper,
+        database = database,
+        networkConnectivity = networkConnectivity,
+        ioDispatcher = Dispatchers.IO,
+        fetchAllLyrics = { mediaId, title, artist, duration, album, callback ->
+            lyricsHelper.getAllLyrics(mediaId, title, artist, duration, album, callback)
+        },
+    )
+
     private var job: Job? = null
+    private var refetchJob: Job? = null
+    private val searchRequestId = AtomicLong(0L)
     val results = MutableStateFlow(emptyList<LyricsResult>())
     val isLoading = MutableStateFlow(false)
 
@@ -70,36 +97,72 @@ constructor(
         duration: Int,
         album: String? = null,
     ) {
-        isLoading.value = true
-        results.value = emptyList()
+        val requestId = searchRequestId.incrementAndGet()
         job?.cancel()
+        results.value = emptyList()
+        isLoading.value = true
         job =
-            viewModelScope.launch(Dispatchers.IO) {
-                lyricsHelper.getAllLyrics(mediaId, title, artist, duration, album) { result ->
-                    results.update {
-                        it + result
+            viewModelScope.launch(ioDispatcher) {
+                try {
+                    fetchAllLyrics(mediaId, title, artist, duration, album) { result ->
+                        if (searchRequestId.get() == requestId) {
+                            results.update {
+                                it + result
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    reportException(e)
+                } finally {
+                    if (searchRequestId.get() == requestId) {
+                        isLoading.value = false
+                        job = null
                     }
                 }
-                isLoading.value = false
             }
     }
 
     fun cancelSearch() {
+        searchRequestId.incrementAndGet()
         job?.cancel()
         job = null
+        isLoading.value = false
+    }
+
+    override fun onCleared() {
+        cancelSearch()
     }
 
     fun refetchLyrics(
         mediaMetadata: MediaMetadata,
         lyricsEntity: LyricsEntity?,
     ) {
-        database.query {
-            lyricsEntity?.let(::delete)
-            val lyricsWithProvider =
-                runBlocking {
-                    lyricsHelper.getLyrics(mediaMetadata)
+        refetchJob?.cancel()
+        refetchJob =
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    if (lyricsEntity != null) {
+                        database.query {
+                            delete(lyricsEntity)
+                        }
+                    }
+                    val lyricsWithProvider = lyricsHelper.getLyrics(mediaMetadata)
+                    database.query {
+                        upsert(
+                            LyricsEntity(
+                                mediaMetadata.id,
+                                lyricsWithProvider.lyrics,
+                                lyricsWithProvider.provider,
+                            ),
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    reportException(e)
                 }
-            upsert(LyricsEntity(mediaMetadata.id, lyricsWithProvider.lyrics, lyricsWithProvider.provider))
-        }
+            }
     }
 }

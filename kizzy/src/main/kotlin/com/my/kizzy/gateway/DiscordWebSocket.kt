@@ -34,7 +34,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -276,13 +275,17 @@ open class DiscordWebSocket(
         reconnectionJob?.cancel()
         heartbeatJob?.cancel()
         heartbeatJob = null
-        this.cancel()
+        val activeSocket = websocket
+        websocket = null
         resumeGatewayUrl = null
         sessionId = null
         connected = false
-        runBlocking {
-            websocket?.close()
-            logger.severe("Gateway: Connection to gateway closed")
+        this.cancel()
+        if (activeSocket != null) {
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                runCatching { activeSocket.close() }
+                logger.severe("Gateway: Connection to gateway closed")
+            }
         }
     }
 

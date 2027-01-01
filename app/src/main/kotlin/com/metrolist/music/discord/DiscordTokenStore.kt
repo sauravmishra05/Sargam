@@ -28,12 +28,26 @@ object DiscordTokenStore {
     @Volatile
     private var prefs: SharedPreferences? = null
 
-    private val initDeferred = CompletableDeferred<Unit>()
+    @Volatile
+    private var initDeferred = CompletableDeferred<Unit>()
 
     fun init(context: Context) {
-        if (prefs != null) return
+        if (prefs != null) {
+            if (!initDeferred.isCompleted) {
+                initDeferred.complete(Unit)
+            }
+            return
+        }
         synchronized(this) {
-            if (prefs != null) return
+            if (prefs != null) {
+                if (!initDeferred.isCompleted) {
+                    initDeferred.complete(Unit)
+                }
+                return
+            }
+            if (initDeferred.isCompleted) {
+                initDeferred = CompletableDeferred()
+            }
             try {
                 AesKeystore.getOrCreateKey()
                 prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

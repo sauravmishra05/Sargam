@@ -41,7 +41,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -96,6 +95,8 @@ import com.metrolist.music.playback.queues.YouTubePlaylistQueue
 import com.metrolist.music.ui.component.ExpandableText
 import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.component.LocalMenuState
+import com.metrolist.music.ui.component.SargamTopAppBar
+import com.metrolist.music.ui.component.SargamTopBarIconButton
 import com.metrolist.music.ui.component.YouTubeListItem
 import com.metrolist.music.ui.menu.YouTubePlaylistMenu
 import com.metrolist.music.ui.menu.YouTubeSelectionSongMenu
@@ -261,7 +262,12 @@ fun OnlinePlaylistScreen(
                         }
                     }
 
-                    itemsIndexed(filteredSongs) { index, (_, songItem) ->
+                    itemsIndexed(
+                        items = filteredSongs,
+                        key = { _, (originalIndex, songItem) ->
+                            "${songItem.id.ifBlank { "unknown" }}_$originalIndex"
+                        },
+                    ) { index, (_, songItem) ->
                         val onCheckedChange: (Boolean) -> Unit = {
                             if (it) {
                                 selection.add(songItem.id)
@@ -359,7 +365,8 @@ fun OnlinePlaylistScreen(
             }
         }
 
-        TopAppBar(
+        SargamTopAppBar(
+            useGlassSurface = inSelectMode || isSearching || lazyListState.firstVisibleItemIndex > 0,
             title = {
                 if (inSelectMode) {
                     Text(
@@ -402,7 +409,7 @@ fun OnlinePlaylistScreen(
                 }
             },
             navigationIcon = {
-                IconButton(
+                SargamTopBarIconButton(
                     onClick = {
                         if (isSearching) {
                             isSearching = false
@@ -424,7 +431,7 @@ fun OnlinePlaylistScreen(
                             painterResource(
                                 if (inSelectMode) R.drawable.close else R.drawable.arrow_back,
                             ),
-                        contentDescription = null,
+                        contentDescription = stringResource(if (inSelectMode) R.string.close else R.string.cd_back),
                     )
                 }
             },
@@ -441,7 +448,7 @@ fun OnlinePlaylistScreen(
                             }
                         },
                     )
-                    IconButton(
+                    SargamTopBarIconButton(
                         enabled = selection.isNotEmpty(),
                         onClick = {
                             menuState.show {
@@ -458,7 +465,7 @@ fun OnlinePlaylistScreen(
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.more_vert),
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.more_options),
                         )
                     }
                 } else if (!isSearching) {

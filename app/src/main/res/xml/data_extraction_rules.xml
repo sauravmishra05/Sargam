@@ -1,43 +1,119 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
-    <cloud-backup>
-        <!-- Exclude sensitive authentication cookies, tokens, and preferences -->
+    <cloud-backup disableIfNoEncryptionCapabilities="true">
+        <!-- Exclude sensitive authentication cookies, tokens, API keys, and DataStore preferences -->
         <exclude
             domain="sharedpref"
             path="." />
         <exclude
             domain="file"
             path="datastore" />
+        <exclude
+            domain="file"
+            path="sargam_restore_txn.json" />
+        <exclude
+            domain="file"
+            path="sargam_restore_prefs_backup.preferences_pb" />
+        <exclude
+            domain="file"
+            path="cloud_sync_state.json" />
+        <exclude
+            domain="file"
+            path="cloud_sync_state.json.tmp" />
 
-        <!-- Exclude large media caches and temporary playback files -->
+        <!-- Exclude local Room database, listening history, WAL/SHM journals, and recovery backups -->
+        <exclude
+            domain="database"
+            path="." />
+        <exclude
+            domain="file"
+            path="database_backups" />
+
+        <!-- Exclude playback persistence, logs, and large media caches -->
+        <exclude
+            domain="file"
+            path="persistent_queue.data" />
+        <exclude
+            domain="file"
+            path="persistent_queue.data.restore_backup" />
+        <exclude
+            domain="file"
+            path="persistent_automix.data" />
+        <exclude
+            domain="file"
+            path="persistent_automix.data.restore_backup" />
+        <exclude
+            domain="file"
+            path="persistent_player_state.data" />
+        <exclude
+            domain="file"
+            path="persistent_player_state.data.restore_backup" />
+        <exclude
+            domain="file"
+            path="latest_crash.txt" />
         <exclude
             domain="file"
             path="./exoplayer" />
         <exclude
             domain="file"
             path="./download" />
-        <exclude
-            domain="database"
-            path="exoplayer_internal.db" />
     </cloud-backup>
     <device-transfer>
-        <!-- Exclude sensitive authentication cookies, tokens, and preferences -->
+        <!-- Exclude sensitive authentication cookies, tokens, API keys, and DataStore preferences -->
         <exclude
             domain="sharedpref"
             path="." />
         <exclude
             domain="file"
             path="datastore" />
+        <exclude
+            domain="file"
+            path="sargam_restore_txn.json" />
+        <exclude
+            domain="file"
+            path="sargam_restore_prefs_backup.preferences_pb" />
+        <exclude
+            domain="file"
+            path="cloud_sync_state.json" />
+        <exclude
+            domain="file"
+            path="cloud_sync_state.json.tmp" />
 
-        <!-- Exclude large media caches and temporary playback files -->
+        <!-- Exclude local Room database, listening history, WAL/SHM journals, and recovery backups -->
+        <exclude
+            domain="database"
+            path="." />
+        <exclude
+            domain="file"
+            path="database_backups" />
+
+        <!-- Exclude playback persistence, logs, and large media caches -->
+        <exclude
+            domain="file"
+            path="persistent_queue.data" />
+        <exclude
+            domain="file"
+            path="persistent_queue.data.restore_backup" />
+        <exclude
+            domain="file"
+            path="persistent_automix.data" />
+        <exclude
+            domain="file"
+            path="persistent_automix.data.restore_backup" />
+        <exclude
+            domain="file"
+            path="persistent_player_state.data" />
+        <exclude
+            domain="file"
+            path="persistent_player_state.data.restore_backup" />
+        <exclude
+            domain="file"
+            path="latest_crash.txt" />
         <exclude
             domain="file"
             path="./exoplayer" />
         <exclude
             domain="file"
             path="./download" />
-        <exclude
-            domain="database"
-            path="exoplayer_internal.db" />
     </device-transfer>
 </data-extraction-rules>

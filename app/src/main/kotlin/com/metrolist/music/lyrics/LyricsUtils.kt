@@ -12,8 +12,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
-val LINE_REGEX = "((\\[\\d\\d:\\d\\d\\.\\d{2,3}\\] ?)+)(.*)".toRegex()
-val TIME_REGEX = "\\[(\\d\\d):(\\d\\d)\\.(\\d{2,3})\\]".toRegex()
+val LINE_REGEX = "((\\[\\d{1,2}:\\d{2}(?:[.:]\\d{1,3})?\\] ?)+)(.*)".toRegex()
+val TIME_REGEX = "\\[(\\d{1,2}):(\\d{2})(?:[.:](\\d{1,3}))?\\]".toRegex()
 
 // Regex for rich sync format: [MM:SS.mm]<MM:SS.mm> word <MM:SS.mm> word ...
 private val RICH_SYNC_LINE_REGEX = "\\[(\\d{1,2}):(\\d{2})\\.(\\d{2,3})\\](.*)".toRegex()
@@ -46,7 +46,7 @@ object LyricsUtils {
             while (stripping) {
                 val prevLength = textContent.length
                 textContent = textContent
-                    .replaceFirst(Regex("^\\[\\d\\d:\\d\\d\\.\\d{2,3}\\]"), "")
+                    .replaceFirst(Regex("^\\[\\d{1,2}:\\d{2}(?:[.:]\\d{1,3})?\\]"), "")
                     .replaceFirst(Regex("^\\{agent:[^}]+\\}"), "")
                     .replaceFirst(Regex("^\\{bg\\}"), "")
                     .replaceFirst(Regex("^\\[bg:.*\\]"), "")
@@ -148,9 +148,32 @@ object LyricsUtils {
         )
     )
 
-    private val DEVANAGARI_ROMAJI_MAP: Map<String, String> = mapOf(
-        "अ" to "a", "आ" to "aa", "इ" to "i", "ई" to "ee", "उ" to "u", "ऊ" to "oo",
-        "ऋ" to "ri", "ए" to "e", "ऐ" to "ai", "ओ" to "o", "औ" to "au",
+    private val DEVANAGARI_CONJUNCT_MAP: Map<String, String> = mapOf(
+        "क\u094Dष" to "ksh",
+        "त\u094Dर" to "tr",
+        "ज\u094Dञ" to "gy",
+        "श\u094Dर" to "shr",
+    )
+
+    private val DEVANAGARI_INDEPENDENT_VOWELS: Map<Char, String> = mapOf(
+        'अ' to "a", 'आ' to "aa", 'इ' to "i", 'ई' to "ee", 'उ' to "u", 'ऊ' to "oo",
+        'ऋ' to "ri", 'ए' to "e", 'ऐ' to "ai", 'ओ' to "o", 'औ' to "au",
+        'ऍ' to "e", 'ऑ' to "o",
+    )
+
+    private val DEVANAGARI_MATRAS: Map<Char, String> = mapOf(
+        'ा' to "aa", 'ि' to "i", 'ी' to "ee", 'ु' to "u", 'ू' to "oo",
+        'ृ' to "ri", 'े' to "e", 'ै' to "ai", 'ो' to "o", 'ौ' to "au",
+        'ॅ' to "e", 'ॉ' to "o",
+    )
+
+    private val DEVANAGARI_FINAL_MATRAS: Map<Char, String> = mapOf(
+        'ा' to "a",
+        'ी' to "i",
+        'ू' to "u",
+    )
+
+    private val DEVANAGARI_CONSONANTS: Map<String, String> = mapOf(
         "क" to "k", "ख" to "kh", "ग" to "g", "घ" to "gh", "ङ" to "ng",
         "च" to "ch", "छ" to "chh", "ज" to "j", "झ" to "jh", "ञ" to "ny",
         "ट" to "t", "ठ" to "th", "ड" to "d", "ढ" to "dh", "ण" to "n",
@@ -158,17 +181,224 @@ object LyricsUtils {
         "प" to "p", "फ" to "ph", "ब" to "b", "भ" to "bh", "म" to "m",
         "य" to "y", "र" to "r", "ल" to "l", "व" to "v",
         "श" to "sh", "ष" to "sh", "स" to "s", "ह" to "h",
-        "क्ष" to "ksh", "त्र" to "tr", "ज्ञ" to "gy", "श्र" to "shr",
-        "ा" to "aa", "ि" to "i", "ी" to "ee", "ु" to "u", "ू" to "oo",
-        "ृ" to "ri", "े" to "e", "ै" to "ai", "ो" to "o", "ौ" to "au",
-        "ं" to "n", "ः" to "h", "ँ" to "n", "़" to "", "्" to "",
-        "०" to "0", "१" to "1", "२" to "2", "३" to "3", "४" to "4",
-        "५" to "5", "६" to "6", "७" to "7", "८" to "8", "९" to "9",
-        "ॐ" to "Om", "ऽ" to "",
-        "क़" to "q", "ख़" to "kh", "ग़" to "g", "ज़" to "z", "ड़" to "r", "ढ़" to "rh", "फ़" to "f", "य़" to "y",
-        // Decomposed characters with Nukta
-        "क\u093C" to "q", "ख\u093C" to "kh", "ग\u093C" to "g", "ज\u093C" to "z", "ड\u093C" to "r", "ढ\u093C" to "rh", "फ\u093C" to "f", "य\u093C" to "y"
+        // Precomposed Nukta consonants tuned for natural Hinglish
+        "क़" to "q", "ख़" to "kh", "ग़" to "g", "ज़" to "z",
+        "ड़" to "d", "ढ़" to "dh", "फ़" to "f", "य़" to "y",
+        // Decomposed Nukta consonants
+        "क\u093C" to "q", "ख\u093C" to "kh", "ग\u093C" to "g", "ज\u093C" to "z",
+        "ड\u093C" to "d", "ढ\u093C" to "dh", "फ\u093C" to "f", "य\u093C" to "y",
     )
+
+    private val DEVANAGARI_LABIAL_CONSONANTS: Set<String> = setOf("p", "ph", "b", "bh", "m", "f")
+
+    private val HINGLISH_WORD_OVERRIDES: Map<String, String> = mapOf(
+        "मैं" to "main",
+        "में" to "mein",
+        "हैं" to "hain",
+        "है" to "hai",
+        "हूँ" to "hoon",
+        "हुँ" to "hun",
+        "नहीं" to "nahin",
+        "कहीं" to "kahin",
+        "यहीं" to "yahin",
+        "वहीं" to "wahin",
+        "क्यों" to "kyon",
+        "क्यूँ" to "kyun",
+        "न" to "na",
+        "वो" to "wo",
+        "ये" to "ye",
+        "और" to "aur",
+        "वक्त" to "waqt",
+        "वक़्त" to "waqt",
+        "वकत" to "waqt",
+        "हमसफर" to "hamsafar",
+        "हमसफ़र" to "hamsafar",
+    )
+
+    private val DEVANAGARI_ROMAJI_MAP: Map<String, String> =
+        DEVANAGARI_INDEPENDENT_VOWELS.mapKeys { it.key.toString() } +
+            DEVANAGARI_CONSONANTS +
+            DEVANAGARI_MATRAS.mapKeys { it.key.toString() } +
+            mapOf(
+                "ं" to "n", "ः" to "h", "ँ" to "n", "़" to "", "्" to "",
+                "०" to "0", "१" to "1", "२" to "2", "३" to "3", "४" to "4",
+                "५" to "5", "६" to "6", "७" to "7", "८" to "8", "९" to "9",
+                "ॐ" to "Om", "ऽ" to "", "।" to ".", "॥" to ".",
+            )
+
+    private data class IndicSyllable(
+        val text: String,
+        val isConsonant: Boolean,
+        val hasVirama: Boolean = false,
+        val matraChar: Char? = null,
+        val nasality: Char? = null,
+        val hasVisarga: Boolean = false,
+    )
+
+    private fun isDevanagariChar(char: Char): Boolean = char in '\u0900'..'\u097F'
+
+    internal fun transliterateDevanagariWord(word: String): String {
+        HINGLISH_WORD_OVERRIDES[word]?.let { return it }
+
+        val syllables = mutableListOf<IndicSyllable>()
+        var i = 0
+        while (i < word.length) {
+            val ch = word[i]
+            var baseText: String? = null
+            var isConsonant = false
+            var consumed = 0
+
+            // 1. Check 3-character conjuncts (क्ष, त्र, ज्ञ, श्र)
+            if (i + 2 < word.length) {
+                val three = word.substring(i, i + 3)
+                val conjunct = DEVANAGARI_CONJUNCT_MAP[three]
+                if (conjunct != null) {
+                    baseText = conjunct
+                    isConsonant = true
+                    consumed = 3
+                }
+            }
+
+            // 2. Check 2-character decomposed nukta consonants
+            if (baseText == null && i + 1 < word.length) {
+                val two = word.substring(i, i + 2)
+                val nukta = DEVANAGARI_CONSONANTS[two]
+                if (nukta != null) {
+                    baseText = nukta
+                    isConsonant = true
+                    consumed = 2
+                }
+            }
+
+            // 3. Check single consonant or independent vowel
+            if (baseText == null) {
+                val one = ch.toString()
+                val consonant = DEVANAGARI_CONSONANTS[one]
+                if (consonant != null) {
+                    baseText = consonant
+                    isConsonant = true
+                    consumed = 1
+                } else {
+                    val vowel = DEVANAGARI_INDEPENDENT_VOWELS[ch]
+                    if (vowel != null) {
+                        baseText = vowel
+                        isConsonant = false
+                        consumed = 1
+                    }
+                }
+            }
+
+            if (baseText == null) {
+                val mapped = DEVANAGARI_ROMAJI_MAP[ch.toString()] ?: ch.toString()
+                syllables.add(IndicSyllable(text = mapped, isConsonant = false))
+                i += 1
+                continue
+            }
+
+            i += consumed
+            var hasVirama = false
+            var matraChar: Char? = null
+            var nasality: Char? = null
+            var hasVisarga = false
+
+            if (isConsonant && i < word.length && word[i] == '\u094D') {
+                hasVirama = true
+                i += 1
+            } else {
+                if (isConsonant && i < word.length && DEVANAGARI_MATRAS.containsKey(word[i])) {
+                    matraChar = word[i]
+                    i += 1
+                }
+                while (i < word.length && (word[i] == '\u0902' || word[i] == '\u0901' || word[i] == '\u0903')) {
+                    when (word[i]) {
+                        '\u0902', '\u0901' -> nasality = word[i]
+                        '\u0903' -> hasVisarga = true
+                    }
+                    i += 1
+                }
+            }
+
+            syllables.add(
+                IndicSyllable(
+                    text = baseText,
+                    isConsonant = isConsonant,
+                    hasVirama = hasVirama,
+                    matraChar = matraChar,
+                    nasality = nasality,
+                    hasVisarga = hasVisarga,
+                ),
+            )
+        }
+
+        if (syllables.isEmpty()) return word
+
+        // Determine inherent schwa ('a') retention scanning right-to-left
+        val keepSchwa = BooleanArray(syllables.size)
+        for (idx in syllables.indices.reversed()) {
+            val s = syllables[idx]
+            if (!s.isConsonant || s.hasVirama || s.matraChar != null) {
+                keepSchwa[idx] = false
+                continue
+            }
+            val isLast = idx == syllables.lastIndex
+            val isOnlySyllable = syllables.size == 1
+            if (isOnlySyllable) {
+                keepSchwa[idx] = true
+                continue
+            }
+            if (isLast) {
+                // Standard modern Hindi drops final inherent schwa (e.g. दिल -> dil, सनम -> sanam)
+                keepSchwa[idx] = false
+                continue
+            }
+            val isFirst = idx == 0
+            if (isFirst) {
+                keepSchwa[idx] = true
+                continue
+            }
+            val prev = syllables[idx - 1]
+            val next = syllables[idx + 1]
+            val prevHasOpenVowel =
+                ((!prev.isConsonant && prev.text.isNotEmpty()) || prev.matraChar != null || keepSchwa[idx - 1] || (!prev.hasVirama && prev.isConsonant)) &&
+                    prev.nasality == null &&
+                    !prev.hasVirama
+            val nextHasVowel = !next.isConsonant || next.matraChar != null || keepSchwa[idx + 1]
+            // Delete medial schwa when flanked by an open syllable on the left and a vowel-bearing syllable on the right
+            keepSchwa[idx] = !(prevHasOpenVowel && nextHasVowel && s.nasality == null && !s.hasVisarga)
+        }
+
+        val sb = StringBuilder(word.length * 2)
+        for (idx in syllables.indices) {
+            val s = syllables[idx]
+            val isLast = idx == syllables.lastIndex
+            sb.append(s.text)
+            if (s.matraChar != null) {
+                val matraText =
+                    if (isLast && s.nasality == null && !s.hasVisarga) {
+                        DEVANAGARI_FINAL_MATRAS[s.matraChar] ?: DEVANAGARI_MATRAS[s.matraChar]
+                    } else {
+                        DEVANAGARI_MATRAS[s.matraChar]
+                    }
+                sb.append(matraText ?: "")
+            } else if (keepSchwa[idx]) {
+                sb.append('a')
+            }
+            if (s.nasality != null) {
+                val nextBase = syllables.getOrNull(idx + 1)?.text
+                val nasalStr =
+                    if (s.nasality == '\u0902' && nextBase != null && nextBase in DEVANAGARI_LABIAL_CONSONANTS) {
+                        "m"
+                    } else {
+                        "n"
+                    }
+                sb.append(nasalStr)
+            }
+            if (s.hasVisarga) {
+                sb.append('h')
+            }
+        }
+        return sb.toString()
+    }
 
     private val GURMUKHI_ROMAJI_MAP: Map<String, String> = mapOf(
         "ੳ" to "o", "ਅ" to "a", "ੲ" to "e", "ਸ" to "s", "ਹ" to "h",
@@ -727,16 +957,17 @@ object LyricsUtils {
         return result.sorted()
     }
 
-    private fun parseWordTimestamps(data: String): List<WordTimestamp>? {
+    internal fun parseWordTimestamps(data: String): List<WordTimestamp>? {
         if (data.isBlank()) return null
         return try {
-            data.split("|").mapNotNull { wordData ->
+            val wordTokens = data.split("|").filter { it.isNotBlank() }
+            wordTokens.mapIndexedNotNull { index, wordData ->
                 val parts = wordData.split(":")
                 if (parts.size >= 3) {
                     val text = parts.dropLast(2).joinToString(":")
                     val startTime = parts[parts.size - 2].toDoubleOrNull() ?: 0.0
                     val endTime = parts[parts.size - 1].toDoubleOrNull() ?: 0.0
-                    val isLast = wordData == data.split("|").last()
+                    val isLast = index == wordTokens.lastIndex
                     WordTimestamp(
                         text = text,
                         startTime = startTime,
@@ -774,10 +1005,13 @@ object LyricsUtils {
                 val min = timeMatchResult.groupValues[1].toLong()
                 val sec = timeMatchResult.groupValues[2].toLong()
                 val milString = timeMatchResult.groupValues[3]
-                var mil = milString.toLong()
-                if (milString.length == 2) {
-                    mil *= 10
-                }
+                val mil =
+                    when (milString.length) {
+                        1 -> milString.toLong() * 100L
+                        2 -> milString.toLong() * 10L
+                        3 -> milString.toLong()
+                        else -> 0L
+                    }
                 val time = min * DateUtils.MINUTE_IN_MILLIS + sec * DateUtils.SECOND_IN_MILLIS + mil
                 LyricsEntry(time, text, words, agent = agent, isBackground = isBackground)
             }.toList()
@@ -1368,25 +1602,26 @@ object LyricsUtils {
     }
 
     suspend fun romanizeHindi(text: String): String = withContext(Dispatchers.Default) {
-        val sb = StringBuilder(text.length)
+        val sb = StringBuilder(text.length * 2)
         var i = 0
         while (i < text.length) {
-            var consumed = false
-            // Check for 2-character sequences (e.g. char + nukta)
-            if (i + 1 < text.length) {
-                val twoCharCandidate = text.substring(i, i + 2)
-                val mappedTwoChar = DEVANAGARI_ROMAJI_MAP[twoCharCandidate]
-                if (mappedTwoChar != null) {
-                    sb.append(mappedTwoChar)
-                    i += 2
-                    consumed = true
+            val ch = text[i]
+            if (isDevanagariChar(ch) && ch != '।' && ch != '॥') {
+                val start = i
+                while (i < text.length && isDevanagariChar(text[i]) && text[i] != '।' && text[i] != '॥') {
+                    i++
                 }
-            }
-
-            if (!consumed) {
-                val charStr = text[i].toString()
-                sb.append(DEVANAGARI_ROMAJI_MAP[charStr] ?: charStr)
-                i += 1
+                val word = text.substring(start, i)
+                sb.append(transliterateDevanagariWord(word))
+            } else {
+                sb.append(
+                    when (ch) {
+                        '।' -> '.'
+                        '॥' -> '.'
+                        else -> ch
+                    },
+                )
+                i++
             }
         }
         sb.toString()
@@ -1451,6 +1686,7 @@ object LyricsUtils {
             "Korean" in enabledLanguages && isKorean(detectionText) -> romanizeKorean(line)
             "Chinese" in enabledLanguages && isChinese(detectionText) -> romanizeChinese(line)
             "Hindi" in enabledLanguages && isHindi(detectionText) -> romanizeHindi(line)
+            "Punjabi" in enabledLanguages && isPunjabi(detectionText) -> romanizePunjabi(line)
             "Ukrainian" in enabledLanguages && isUkrainian(detectionText) -> romanizeCyrillic(line, "Ukrainian")
             "Russian" in enabledLanguages && isRussian(detectionText) -> romanizeCyrillic(line, "Russian")
             "Serbian" in enabledLanguages && isSerbian(detectionText) -> romanizeCyrillic(line, "Serbian")

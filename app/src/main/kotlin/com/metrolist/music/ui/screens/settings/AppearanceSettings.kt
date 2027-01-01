@@ -9,16 +9,19 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import androidx.compose.foundation.border
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -34,7 +37,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -46,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -82,6 +85,9 @@ import com.metrolist.music.constants.LyricsTextPositionKey
 import com.metrolist.music.constants.LyricsTextSizeKey
 import com.metrolist.music.constants.MiniPlayerBackgroundStyle
 import com.metrolist.music.constants.MiniPlayerBackgroundStyleKey
+import com.metrolist.music.constants.MiniPlayerHapticsKey
+import com.metrolist.music.constants.MiniPlayerSwipeAction
+import com.metrolist.music.constants.MiniPlayerSwipeActionKey
 import com.metrolist.music.constants.PlayerBackgroundStyle
 import com.metrolist.music.constants.PlayerBackgroundStyleKey
 import com.metrolist.music.constants.PlayerButtonsStyle
@@ -105,14 +111,17 @@ import com.metrolist.music.constants.UseNewMiniPlayerDesignKey
 import com.metrolist.music.constants.UseNewPlayerDesignKey
 import com.metrolist.music.ui.component.DefaultDialog
 import com.metrolist.music.ui.component.EnumDialog
-import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.component.Material3SettingsGroup
 import com.metrolist.music.ui.component.Material3SettingsItem
 import com.metrolist.music.ui.component.PlayerSliderTrack
+import com.metrolist.music.ui.component.SargamTopAppBar
 import com.metrolist.music.ui.component.SquigglySlider
 import com.metrolist.music.ui.component.WavySlider
 import com.metrolist.music.ui.theme.DefaultThemeColor
 import com.metrolist.music.ui.theme.PlayerSliderColors
+import com.metrolist.music.ui.theme.SargamEmeraldAccent
+import com.metrolist.music.ui.theme.liquidGlassCard
+import com.metrolist.music.ui.theme.pressScaleEffect
 import com.metrolist.music.ui.utils.backToMain
 import com.metrolist.music.utils.IconUtils
 import com.metrolist.music.utils.rememberEnumPreference
@@ -263,6 +272,17 @@ fun AppearanceSettings(
             SwipeSensitivityKey,
             defaultValue = 0.73f,
         )
+    val (miniPlayerHaptics, onMiniPlayerHapticsChange) =
+        rememberPreference(
+            MiniPlayerHapticsKey,
+            defaultValue = true,
+        )
+    val (miniPlayerSwipeAction, onMiniPlayerSwipeActionChange) =
+        rememberEnumPreference(
+            MiniPlayerSwipeActionKey,
+            defaultValue = MiniPlayerSwipeAction.TRACK,
+        )
+    var showMiniPlayerSwipeActionDialog by rememberSaveable { mutableStateOf(false) }
     val (gridItemSize, onGridItemSizeChange) =
         rememberEnumPreference(
             GridItemsSizeKey,
@@ -769,12 +789,18 @@ fun AppearanceSettings(
                     isSystemInDarkTheme(),
                 )
 
+            val isDarkDialog = MaterialTheme.colorScheme.background.luminance() < 0.5f
+            val selectedBorderColor = if (isDarkDialog) SargamEmeraldAccent else MaterialTheme.colorScheme.primary
+            val tileShape = RoundedCornerShape(18.dp)
+
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    val defaultInteraction = remember { MutableInteractionSource() }
+                    val defaultSelected = sliderStyle == SliderStyle.DEFAULT && !squigglySlider
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -782,22 +808,27 @@ fun AppearanceSettings(
                             Modifier
                                 .aspectRatio(1f)
                                 .weight(1f)
-                                .clip(RoundedCornerShape(16.dp))
-                                .border(
-                                    1.dp,
-                                    if (sliderStyle == SliderStyle.DEFAULT &&
-                                        !squigglySlider
-                                    ) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.outlineVariant
+                                .pressScaleEffect(
+                                    targetScale = 0.95f,
+                                    interactionSource = defaultInteraction,
+                                )
+                                .liquidGlassCard(
+                                    shape = tileShape,
+                                    borderColor = if (defaultSelected) selectedBorderColor else null,
+                                    borderWidth = if (defaultSelected) 1.5.dp else 1.dp,
+                                    elevation = 0.dp,
+                                    isDark = isDarkDialog,
+                                )
+                                .clickable(
+                                    interactionSource = defaultInteraction,
+                                    indication = LocalIndication.current,
+                                    onClick = {
+                                        onSliderStyleChange(SliderStyle.DEFAULT)
+                                        onSquigglySliderChange(false)
+                                        showSliderOptionDialog = false
                                     },
-                                    RoundedCornerShape(16.dp),
-                                ).clickable {
-                                    onSliderStyleChange(SliderStyle.DEFAULT)
-                                    onSquigglySliderChange(false)
-                                    showSliderOptionDialog = false
-                                }.padding(12.dp),
+                                )
+                                .padding(12.dp),
                     ) {
                         val sliderValue = 0.35f
                         Slider(
@@ -815,6 +846,8 @@ fun AppearanceSettings(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    val wavyInteraction = remember { MutableInteractionSource() }
+                    val wavySelected = sliderStyle == SliderStyle.WAVY && !squigglySlider
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -822,22 +855,27 @@ fun AppearanceSettings(
                             Modifier
                                 .aspectRatio(1f)
                                 .weight(1f)
-                                .clip(RoundedCornerShape(16.dp))
-                                .border(
-                                    1.dp,
-                                    if (sliderStyle == SliderStyle.WAVY &&
-                                        !squigglySlider
-                                    ) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.outlineVariant
+                                .pressScaleEffect(
+                                    targetScale = 0.95f,
+                                    interactionSource = wavyInteraction,
+                                )
+                                .liquidGlassCard(
+                                    shape = tileShape,
+                                    borderColor = if (wavySelected) selectedBorderColor else null,
+                                    borderWidth = if (wavySelected) 1.5.dp else 1.dp,
+                                    elevation = 0.dp,
+                                    isDark = isDarkDialog,
+                                )
+                                .clickable(
+                                    interactionSource = wavyInteraction,
+                                    indication = LocalIndication.current,
+                                    onClick = {
+                                        onSliderStyleChange(SliderStyle.WAVY)
+                                        onSquigglySliderChange(false)
+                                        showSliderOptionDialog = false
                                     },
-                                    RoundedCornerShape(16.dp),
-                                ).clickable {
-                                    onSliderStyleChange(SliderStyle.WAVY)
-                                    onSquigglySliderChange(false)
-                                    showSliderOptionDialog = false
-                                }.padding(12.dp),
+                                )
+                                .padding(12.dp),
                     ) {
                         val sliderValue = 0.5f
                         WavySlider(
@@ -860,6 +898,8 @@ fun AppearanceSettings(
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    val slimInteraction = remember { MutableInteractionSource() }
+                    val slimSelected = sliderStyle == SliderStyle.SLIM
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -867,22 +907,27 @@ fun AppearanceSettings(
                             Modifier
                                 .aspectRatio(1f)
                                 .weight(1f)
-                                .clip(RoundedCornerShape(16.dp))
-                                .border(
-                                    1.dp,
-                                    if (sliderStyle ==
-                                        SliderStyle.SLIM
-                                    ) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.outlineVariant
+                                .pressScaleEffect(
+                                    targetScale = 0.95f,
+                                    interactionSource = slimInteraction,
+                                )
+                                .liquidGlassCard(
+                                    shape = tileShape,
+                                    borderColor = if (slimSelected) selectedBorderColor else null,
+                                    borderWidth = if (slimSelected) 1.5.dp else 1.dp,
+                                    elevation = 0.dp,
+                                    isDark = isDarkDialog,
+                                )
+                                .clickable(
+                                    interactionSource = slimInteraction,
+                                    indication = LocalIndication.current,
+                                    onClick = {
+                                        onSliderStyleChange(SliderStyle.SLIM)
+                                        onSquigglySliderChange(false)
+                                        showSliderOptionDialog = false
                                     },
-                                    RoundedCornerShape(16.dp),
-                                ).clickable {
-                                    onSliderStyleChange(SliderStyle.SLIM)
-                                    onSquigglySliderChange(false)
-                                    showSliderOptionDialog = false
-                                }.padding(12.dp),
+                                )
+                                .padding(12.dp),
                     ) {
                         val sliderValue = 0.65f
                         Slider(
@@ -908,6 +953,8 @@ fun AppearanceSettings(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    val squigglyInteraction = remember { MutableInteractionSource() }
+                    val squigglySelected = sliderStyle == SliderStyle.WAVY && squigglySlider
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -915,22 +962,27 @@ fun AppearanceSettings(
                             Modifier
                                 .aspectRatio(1f)
                                 .weight(1f)
-                                .clip(RoundedCornerShape(16.dp))
-                                .border(
-                                    1.dp,
-                                    if (sliderStyle == SliderStyle.WAVY &&
-                                        squigglySlider
-                                    ) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.outlineVariant
+                                .pressScaleEffect(
+                                    targetScale = 0.95f,
+                                    interactionSource = squigglyInteraction,
+                                )
+                                .liquidGlassCard(
+                                    shape = tileShape,
+                                    borderColor = if (squigglySelected) selectedBorderColor else null,
+                                    borderWidth = if (squigglySelected) 1.5.dp else 1.dp,
+                                    elevation = 0.dp,
+                                    isDark = isDarkDialog,
+                                )
+                                .clickable(
+                                    interactionSource = squigglyInteraction,
+                                    indication = LocalIndication.current,
+                                    onClick = {
+                                        onSliderStyleChange(SliderStyle.WAVY)
+                                        onSquigglySliderChange(true)
+                                        showSliderOptionDialog = false
                                     },
-                                    RoundedCornerShape(16.dp),
-                                ).clickable {
-                                    onSliderStyleChange(SliderStyle.WAVY)
-                                    onSquigglySliderChange(true)
-                                    showSliderOptionDialog = false
-                                }.padding(12.dp),
+                                )
+                                .padding(12.dp),
                     ) {
                         val sliderValue = 0.5f
                         SquigglySlider(
@@ -956,10 +1008,15 @@ fun AppearanceSettings(
 
     Column(
         Modifier
-            .windowInsetsPadding(LocalPlayerAwareWindowInsets.current)
+            .windowInsetsPadding(LocalPlayerAwareWindowInsets.current.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp),
     ) {
+        Spacer(
+            Modifier.windowInsetsPadding(
+                LocalPlayerAwareWindowInsets.current.only(WindowInsetsSides.Top),
+            ),
+        )
         Material3SettingsGroup(
             title = stringResource(R.string.theme),
             items =
@@ -1074,7 +1131,7 @@ fun AppearanceSettings(
                 },
         )
 
-        Spacer(modifier = Modifier.height(27.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
         Material3SettingsGroup(
             title = stringResource(id = R.string.mini_player),
@@ -1145,7 +1202,7 @@ fun AppearanceSettings(
                 },
         )
 
-        Spacer(modifier = Modifier.height(27.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
         var showSensitivityDialog by rememberSaveable { mutableStateOf(false) }
 
@@ -1314,8 +1371,66 @@ fun AppearanceSettings(
                         )
                     } else {
                         emptyList()
-                    },
+                    } +
+                    listOf(
+                        Material3SettingsItem(
+                            icon = painterResource(R.drawable.tune),
+                            title = { Text(stringResource(R.string.mini_player_haptics)) },
+                            description = { Text(stringResource(R.string.mini_player_haptics_desc)) },
+                            trailingContent = {
+                                Switch(
+                                    checked = miniPlayerHaptics,
+                                    onCheckedChange = onMiniPlayerHapticsChange,
+                                    thumbContent = {
+                                        Icon(
+                                            painter =
+                                                painterResource(
+                                                    id = if (miniPlayerHaptics) R.drawable.check else R.drawable.close,
+                                                ),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(SwitchDefaults.IconSize),
+                                        )
+                                    },
+                                )
+                            },
+                            onClick = { onMiniPlayerHapticsChange(!miniPlayerHaptics) },
+                        ),
+                        Material3SettingsItem(
+                            icon = painterResource(R.drawable.swipe),
+                            title = { Text(stringResource(R.string.mini_player_swipe_action)) },
+                            description = {
+                                Text(
+                                    when (miniPlayerSwipeAction) {
+                                        MiniPlayerSwipeAction.TRACK -> stringResource(R.string.mini_player_swipe_track)
+                                        MiniPlayerSwipeAction.LIKE -> stringResource(R.string.mini_player_swipe_like)
+                                        MiniPlayerSwipeAction.OFF -> stringResource(R.string.mini_player_swipe_off)
+                                    },
+                                )
+                            },
+                            onClick = { showMiniPlayerSwipeActionDialog = true },
+                        ),
+                    ),
         )
+
+        if (showMiniPlayerSwipeActionDialog) {
+            EnumDialog(
+                onDismiss = { showMiniPlayerSwipeActionDialog = false },
+                onSelect = {
+                    onMiniPlayerSwipeActionChange(it)
+                    showMiniPlayerSwipeActionDialog = false
+                },
+                title = stringResource(R.string.mini_player_swipe_action),
+                current = miniPlayerSwipeAction,
+                values = MiniPlayerSwipeAction.entries,
+                valueText = {
+                    when (it) {
+                        MiniPlayerSwipeAction.TRACK -> stringResource(R.string.mini_player_swipe_track)
+                        MiniPlayerSwipeAction.LIKE -> stringResource(R.string.mini_player_swipe_like)
+                        MiniPlayerSwipeAction.OFF -> stringResource(R.string.mini_player_swipe_off)
+                    }
+                },
+            )
+        }
 
         if (showSensitivityDialog) {
             var tempSensitivity by remember { mutableFloatStateOf(swipeSensitivity) }
@@ -1384,7 +1499,7 @@ fun AppearanceSettings(
             }
         }
 
-        Spacer(modifier = Modifier.height(27.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
         Material3SettingsGroup(
             title = stringResource(R.string.lyrics),
@@ -1603,7 +1718,7 @@ fun AppearanceSettings(
                 },
         )
 
-        Spacer(modifier = Modifier.height(27.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
         Material3SettingsGroup(
             title = stringResource(R.string.misc),
@@ -1748,7 +1863,7 @@ fun AppearanceSettings(
                 ),
         )
 
-        Spacer(modifier = Modifier.height(27.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
         Material3SettingsGroup(
             title = stringResource(R.string.auto_playlists),
@@ -1884,19 +1999,10 @@ fun AppearanceSettings(
         }
     }
 
-    TopAppBar(
-        title = { Text(stringResource(R.string.appearance)) },
-        navigationIcon = {
-            IconButton(
-                onClick = navController::navigateUp,
-                onLongClick = navController::backToMain,
-            ) {
-                Icon(
-                    painterResource(R.drawable.arrow_back),
-                    contentDescription = null,
-                )
-            }
-        },
+    SargamTopAppBar(
+        title = stringResource(R.string.appearance),
+        onNavigateUp = navController::navigateUp,
+        onNavigateUpLongClick = navController::backToMain,
     )
 }
 

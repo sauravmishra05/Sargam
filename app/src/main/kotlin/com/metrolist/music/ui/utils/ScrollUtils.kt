@@ -9,56 +9,83 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.util.packInts
+import androidx.compose.ui.util.unpackInt1
+import androidx.compose.ui.util.unpackInt2
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
 fun LazyListState.isScrollingUp(): Boolean {
-    var previousIndex by remember(this) { androidx.compose.runtime.mutableIntStateOf(firstVisibleItemIndex) }
-    var previousScrollOffset by remember(this) { androidx.compose.runtime.mutableIntStateOf(firstVisibleItemScrollOffset) }
-    return remember(this) {
-        derivedStateOf {
-            if (previousIndex != firstVisibleItemIndex) {
-                previousIndex > firstVisibleItemIndex
-            } else {
-                previousScrollOffset >= firstVisibleItemScrollOffset
-            }.also {
-                previousIndex = firstVisibleItemIndex
-                previousScrollOffset = firstVisibleItemScrollOffset
+    var scrollingUp by remember(this) { mutableStateOf(true) }
+    LaunchedEffect(this) {
+        var previousIndex = firstVisibleItemIndex
+        var previousScrollOffset = firstVisibleItemScrollOffset
+        snapshotFlow { packInts(firstVisibleItemIndex, firstVisibleItemScrollOffset) }
+            .distinctUntilChanged()
+            .collect { packed ->
+                val currentIndex = unpackInt1(packed)
+                val currentOffset = unpackInt2(packed)
+                val newDirection = if (previousIndex != currentIndex) {
+                    previousIndex > currentIndex
+                } else {
+                    previousScrollOffset >= currentOffset
+                }
+                previousIndex = currentIndex
+                previousScrollOffset = currentOffset
+                if (scrollingUp != newDirection) {
+                    scrollingUp = newDirection
+                }
             }
-        }
-    }.value
+    }
+    return scrollingUp
 }
 
 @Composable
 fun LazyGridState.isScrollingUp(): Boolean {
-    var previousIndex by remember(this) { androidx.compose.runtime.mutableIntStateOf(firstVisibleItemIndex) }
-    var previousScrollOffset by remember(this) { androidx.compose.runtime.mutableIntStateOf(firstVisibleItemScrollOffset) }
-    return remember(this) {
-        derivedStateOf {
-            if (previousIndex != firstVisibleItemIndex) {
-                previousIndex > firstVisibleItemIndex
-            } else {
-                previousScrollOffset >= firstVisibleItemScrollOffset
-            }.also {
-                previousIndex = firstVisibleItemIndex
-                previousScrollOffset = firstVisibleItemScrollOffset
+    var scrollingUp by remember(this) { mutableStateOf(true) }
+    LaunchedEffect(this) {
+        var previousIndex = firstVisibleItemIndex
+        var previousScrollOffset = firstVisibleItemScrollOffset
+        snapshotFlow { packInts(firstVisibleItemIndex, firstVisibleItemScrollOffset) }
+            .distinctUntilChanged()
+            .collect { packed ->
+                val currentIndex = unpackInt1(packed)
+                val currentOffset = unpackInt2(packed)
+                val newDirection = if (previousIndex != currentIndex) {
+                    previousIndex > currentIndex
+                } else {
+                    previousScrollOffset >= currentOffset
+                }
+                previousIndex = currentIndex
+                previousScrollOffset = currentOffset
+                if (scrollingUp != newDirection) {
+                    scrollingUp = newDirection
+                }
             }
-        }
-    }.value
+    }
+    return scrollingUp
 }
 
 @Composable
 fun ScrollState.isScrollingUp(): Boolean {
-    var previousScrollOffset by remember(this) { mutableIntStateOf(value) }
-    return remember(this) {
-        derivedStateOf {
-            (previousScrollOffset >= value).also {
-                previousScrollOffset = value
+    var scrollingUp by remember(this) { mutableStateOf(true) }
+    LaunchedEffect(this) {
+        var previousScrollOffset = value
+        snapshotFlow { value }
+            .distinctUntilChanged()
+            .collect { currentOffset ->
+                val newDirection = previousScrollOffset >= currentOffset
+                previousScrollOffset = currentOffset
+                if (scrollingUp != newDirection) {
+                    scrollingUp = newDirection
+                }
             }
-        }
-    }.value
+    }
+    return scrollingUp
 }

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
@@ -33,7 +34,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import androidx.compose.foundation.shape.RoundedCornerShape
+import com.metrolist.music.ui.component.SargamGlassSheetDefaults
+import com.metrolist.music.ui.component.SargamTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -49,6 +52,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.navigation.NavController
@@ -184,6 +189,9 @@ fun ContentSettings(
 
         AlertDialog(
             onDismissRequest = { showProxyConfigurationDialog = false },
+            containerColor = SargamGlassSheetDefaults.containerColor(),
+            shape = RoundedCornerShape(28.dp),
+            tonalElevation = 0.dp,
             title = {
                 Text(stringResource(R.string.config_proxy))
             },
@@ -265,6 +273,8 @@ fun ContentSettings(
                                 value = tempProxyPassword,
                                 onValueChange = { tempProxyPassword = it },
                                 label = { Text(stringResource(R.string.proxy_password)) },
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -360,6 +370,9 @@ fun ContentSettings(
     if (showProviderSelectionDialog) {
         AlertDialog(
             onDismissRequest = { showProviderSelectionDialog = false },
+            containerColor = SargamGlassSheetDefaults.containerColor(),
+            shape = RoundedCornerShape(28.dp),
+            tonalElevation = 0.dp,
             title = { Text(stringResource(R.string.lyrics_provider_selection)) },
             text = {
                 Column(
@@ -564,6 +577,9 @@ fun ContentSettings(
 
         AlertDialog(
             onDismissRequest = { showTopLengthDialog = false },
+            containerColor = SargamGlassSheetDefaults.containerColor(),
+            shape = RoundedCornerShape(28.dp),
+            tonalElevation = 0.dp,
             title = { Text(stringResource(R.string.top_length)) },
             text = {
                 Row(
@@ -630,6 +646,9 @@ fun ContentSettings(
 
         AlertDialog(
             onDismissRequest = { showProviderPriorityDialog = false },
+            containerColor = SargamGlassSheetDefaults.containerColor(),
+            shape = RoundedCornerShape(28.dp),
+            tonalElevation = 0.dp,
             title = { Text(stringResource(R.string.lyrics_provider_priority)) },
             text = {
                 Column(
@@ -1024,18 +1043,9 @@ fun ContentSettings(
         Spacer(modifier = Modifier.height(16.dp))
     }
 
-    TopAppBar(
-        title = { Text(stringResource(R.string.content)) },
-        navigationIcon = {
-            IconButton(
-                onClick = navController::navigateUp,
-                onLongClick = navController::backToMain,
-            ) {
-                Icon(
-                    painterResource(R.drawable.arrow_back),
-                    contentDescription = null,
-                )
-            }
-        }
+    SargamTopAppBar(
+        title = stringResource(R.string.content),
+        onNavigateUp = navController::navigateUp,
+        onNavigateUpLongClick = navController::backToMain,
     )
 }

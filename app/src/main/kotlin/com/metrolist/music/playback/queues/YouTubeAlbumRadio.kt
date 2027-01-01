@@ -7,7 +7,9 @@ package com.metrolist.music.playback.queues
 
 import androidx.media3.common.MediaItem
 import com.metrolist.innertube.YouTube
+import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.models.WatchEndpoint
+import com.metrolist.innertube.pages.NextResult
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.models.MediaMetadata
 import kotlinx.coroutines.Dispatchers.IO
@@ -15,6 +17,8 @@ import kotlinx.coroutines.withContext
 
 class YouTubeAlbumRadio(
     private var playlistId: String,
+    private val fetchAlbumSongs: suspend (String) -> Result<List<SongItem>> = { id -> YouTube.albumSongs(id) },
+    private val fetchNextPage: suspend (WatchEndpoint, String?) -> Result<NextResult> = { ep, cont -> YouTube.next(ep, cont) },
 ) : Queue {
     override val preloadItem: MediaMetadata? = null
 
@@ -28,23 +32,49 @@ class YouTubeAlbumRadio(
     private var firstTimeLoaded: Boolean = false
 
     override suspend fun getInitialStatus(): Queue.Status = withContext(IO) {
-        val albumSongs = YouTube.albumSongs(playlistId).getOrThrow()
+        if (playlistId.isBlank()) {
+            firstTimeLoaded = true
+            continuation = null
+            return@withContext Queue.Status(title = "", items = emptyList(), mediaItemIndex = 0)
+        }
+        val albumSongs =
+            fetchAlbumSongs(playlistId).getOrElse {
+                firstTimeLoaded = true
+                continuation = null
+                return@withContext Queue.Status(title = "", items = emptyList(), mediaItemIndex = 0)
+            }
         albumSongCount = albumSongs.size
+        if (albumSongs.isEmpty()) {
+            firstTimeLoaded = true
+            continuation = null
+            return@withContext Queue.Status(title = "", items = emptyList(), mediaItemIndex = 0)
+        }
         Queue.Status(
-            title = albumSongs.first().album?.name.orEmpty(),
+            title = albumSongs.firstOrNull()?.album?.name.orEmpty(),
             items = albumSongs.map { it.toMediaItem() },
             mediaItemIndex = 0
         )
     }
 
-    override fun hasNextPage(): Boolean = !firstTimeLoaded || continuation != null
+    override fun hasNextPage(): Boolean =
+        playlistId.isNotBlank() && (!firstTimeLoaded || continuation != null)
 
     override suspend fun nextPage(): List<MediaItem> = withContext(IO) {
-        val nextResult = YouTube.next(endpoint, continuation).getOrThrow()
+        if (playlistId.isBlank()) {
+            firstTimeLoaded = true
+            continuation = null
+            return@withContext emptyList()
+        }
+        val nextResult =
+            fetchNextPage(endpoint, continuation).getOrElse {
+                firstTimeLoaded = true
+                continuation = null
+                return@withContext emptyList()
+            }
         continuation = nextResult.continuation
         if (!firstTimeLoaded) {
             firstTimeLoaded = true
-            nextResult.items.subList(albumSongCount, nextResult.items.size).map { it.toMediaItem() }
+            nextResult.items.drop(albumSongCount.coerceAtLeast(0)).map { it.toMediaItem() }
         } else {
             nextResult.items.map { it.toMediaItem() }
         }

@@ -34,7 +34,7 @@ import com.metrolist.music.extensions.filterExplicit
 import com.metrolist.music.extensions.filterExplicitAlbums
 import com.metrolist.music.utils.SyncUtils
 import com.metrolist.music.utils.dataStore
-import com.metrolist.music.utils.get
+import com.metrolist.music.utils.getSuspend
 import com.metrolist.music.utils.reportException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -42,6 +42,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
@@ -62,68 +63,91 @@ class ArtistViewModel @Inject constructor(
     private val syncUtils: SyncUtils,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
-    val artistId = savedStateHandle.get<String>("artistId")!!
+    val artistId = savedStateHandle.get<String>("artistId").orEmpty()
     private val isPodcastChannel = savedStateHandle.get<Boolean>("isPodcastChannel") ?: false
     var artistPage by mutableStateOf<ArtistPage?>(null)
 
     // Track API subscription state separately
     private val _apiSubscribed = MutableStateFlow<Boolean?>(null)
 
-    val libraryArtist = database.artist(artistId)
-        .stateIn(viewModelScope, SharingStarted.Lazily, null)
+    val libraryArtist: StateFlow<com.metrolist.music.db.entities.Artist?> =
+        if (artistId.isBlank()) {
+            MutableStateFlow<com.metrolist.music.db.entities.Artist?>(null).asStateFlow()
+        } else {
+            database.artist(artistId)
+                .stateIn(viewModelScope, SharingStarted.Lazily, null)
+        }
 
     // Combine API state with local database state - local takes precedence when not logged in
-    val isChannelSubscribed = kotlinx.coroutines.flow.combine(
-        _apiSubscribed,
-        database.artist(artistId),
-    ) { apiState, localArtist ->
-        val locallyBookmarked = localArtist?.artist?.bookmarkedAt != null
-        locallyBookmarked || (apiState == true)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
-    val librarySongs = context.dataStore.data
-        .map { (it[HideExplicitKey] ?: false) to (it[HideVideoSongsKey] ?: false) }
-        .distinctUntilChanged()
-        .flatMapLatest { (hideExplicit, hideVideoSongs) ->
-            database.artistSongsPreview(artistId).map { it.filterExplicit(hideExplicit).filterVideoSongsLocal(hideVideoSongs) }
+    val isChannelSubscribed: StateFlow<Boolean> =
+        if (artistId.isBlank()) {
+            MutableStateFlow(false).asStateFlow()
+        } else {
+            kotlinx.coroutines.flow.combine(
+                _apiSubscribed,
+                database.artist(artistId),
+            ) { apiState, localArtist ->
+                val locallyBookmarked = localArtist?.artist?.bookmarkedAt != null
+                locallyBookmarked || (apiState == true)
+            }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
         }
-        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
-    val libraryAlbums = context.dataStore.data
-        .map { it[HideExplicitKey] ?: false }
-        .distinctUntilChanged()
-        .flatMapLatest { hideExplicit ->
-            database.artistAlbumsPreview(artistId).map { it.filterExplicitAlbums(hideExplicit) }
+    val librarySongs: StateFlow<List<com.metrolist.music.db.entities.Song>> =
+        if (artistId.isBlank()) {
+            MutableStateFlow<List<com.metrolist.music.db.entities.Song>>(emptyList()).asStateFlow()
+        } else {
+            context.dataStore.data
+                .map { (it[HideExplicitKey] ?: false) to (it[HideVideoSongsKey] ?: false) }
+                .distinctUntilChanged()
+                .flatMapLatest { (hideExplicit, hideVideoSongs) ->
+                    database.artistSongsPreview(artistId).map { it.filterExplicit(hideExplicit).filterVideoSongsLocal(hideVideoSongs) }
+                }
+                .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
         }
-        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+    val libraryAlbums: StateFlow<List<com.metrolist.music.db.entities.Album>> =
+        if (artistId.isBlank()) {
+            MutableStateFlow<List<com.metrolist.music.db.entities.Album>>(emptyList()).asStateFlow()
+        } else {
+            context.dataStore.data
+                .map { it[HideExplicitKey] ?: false }
+                .distinctUntilChanged()
+                .flatMapLatest { hideExplicit ->
+                    database.artistAlbumsPreview(artistId).map { it.filterExplicitAlbums(hideExplicit) }
+                }
+                .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+        }
 
     init {
-        viewModelScope.launch {
-            // Load cached page first for instant display, then fetch fresh data
-            loadCachedPage()
+        if (artistId.isNotBlank()) {
+            viewModelScope.launch {
+                // Load cached page first for instant display, then fetch fresh data
+                loadCachedPage()
 
-            context.dataStore.data
-                .map {
-                    Triple(
-                        it[HideExplicitKey] ?: false,
-                        it[HideVideoSongsKey] ?: false,
-                        it[HideYoutubeShortsKey] ?: false
-                    )
-                }
-                .distinctUntilChanged()
-                .collect {
-                    fetchArtistsFromYTM()
-                }
+                context.dataStore.data
+                    .map {
+                        Triple(
+                            it[HideExplicitKey] ?: false,
+                            it[HideVideoSongsKey] ?: false,
+                            it[HideYoutubeShortsKey] ?: false
+                        )
+                    }
+                    .distinctUntilChanged()
+                    .collect {
+                        fetchArtistsFromYTM()
+                    }
+            }
         }
     }
 
     private suspend fun loadCachedPage() {
+        if (artistId.isBlank()) return
         try {
             val cachedJson = database.artist(artistId).firstOrNull()?.artist?.cachedPageJson
             if (cachedJson != null) {
                 val cachedDto = withContext(Dispatchers.IO) { deserializeArtistPage(cachedJson) }
                 val page = cachedDto.toArtistPage()
-                val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-                val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
-                val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
+                val hideExplicit = context.dataStore.getSuspend(HideExplicitKey, false)
+                val hideVideoSongs = context.dataStore.getSuspend(HideVideoSongsKey, false)
+                val hideYoutubeShorts = context.dataStore.getSuspend(HideYoutubeShortsKey, false)
 
                 val filteredSections = page.sections
                     .map { section ->
@@ -140,10 +164,11 @@ class ArtistViewModel @Inject constructor(
     }
 
     fun fetchArtistsFromYTM() {
+        if (artistId.isBlank()) return
         viewModelScope.launch {
-            val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-            val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
-            val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
+            val hideExplicit = context.dataStore.getSuspend(HideExplicitKey, false)
+            val hideVideoSongs = context.dataStore.getSuspend(HideVideoSongsKey, false)
+            val hideYoutubeShorts = context.dataStore.getSuspend(HideYoutubeShortsKey, false)
             YouTube.artist(artistId)
                 .onSuccess { page ->
                     // Collect all items from all sections and resolve artist IDs once
@@ -261,6 +286,7 @@ class ArtistViewModel @Inject constructor(
     }
 
     fun toggleChannelSubscription() {
+        if (artistId.isBlank()) return
         val channelId = artistPage?.artist?.channelId ?: artistId
         val isCurrentlySubscribed = isChannelSubscribed.value
         val shouldBeSubscribed = !isCurrentlySubscribed

@@ -52,32 +52,48 @@ enum class StatPeriod {
 fun statToPeriod(
     selection: OptionStats,
     test: Int,
-): LocalDateTime =
-    when (selection) {
+    now: LocalDateTime = LocalDateTime.now(),
+): LocalDateTime {
+    val offset = test.coerceAtLeast(0)
+    return when (selection) {
         OptionStats.WEEKS -> {
-            LocalDateTime
-                .now()
-                .minusWeeks(test.toLong())
+            now
+                .minusWeeks(offset.toLong())
                 .minusDays(1)
         }
 
         OptionStats.MONTHS -> {
-            LocalDateTime
-                .now()
+            now
+                .toLocalDate()
                 .withDayOfMonth(1)
-                .minusMonths(test.toLong())
+                .minusMonths(offset.toLong())
+                .atStartOfDay()
         }
 
         OptionStats.YEARS -> {
-            LocalDateTime
-                .now()
-                .withDayOfMonth(1)
-                .withMonth(1)
-                .minusYears(test.toLong())
+            now
+                .toLocalDate()
+                .withDayOfYear(1)
+                .minusYears(offset.toLong())
+                .atStartOfDay()
         }
 
         OptionStats.CONTINUOUS -> {
-            val index = if (test >= StatPeriod.entries.size) 0 else test
+            val index = if (offset >= StatPeriod.entries.size) 0 else offset
             StatPeriod.entries[index].toLocalDateTime()
         }
     }
+}
+
+fun buildYearlyStatsChips(
+    currentDate: LocalDateTime,
+    firstEventTimestamp: LocalDateTime?,
+): List<Pair<Int, String>> {
+    if (firstEventTimestamp == null) return emptyList()
+    val startYear = currentDate.year
+    val firstYear = firstEventTimestamp.year
+    if (firstYear > startYear) return emptyList()
+    return (0..(startYear - firstYear)).map { index ->
+        index to "${startYear - index}"
+    }
+}

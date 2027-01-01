@@ -35,7 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.TopAppBar
+import com.metrolist.music.ui.component.SargamTopAppBar
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -234,7 +234,8 @@ fun OnlinePodcastScreen(
             }
         }
 
-        TopAppBar(
+        SargamTopAppBar(
+            useGlassSurface = isSearching || lazyListState.firstVisibleItemIndex > 0,
             title = {
                 if (isSearching) {
                     TextField(
@@ -280,7 +281,7 @@ fun OnlinePodcastScreen(
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.arrow_back),
-                        contentDescription = null
+                        contentDescription = stringResource(R.string.cd_back)
                     )
                 }
             },

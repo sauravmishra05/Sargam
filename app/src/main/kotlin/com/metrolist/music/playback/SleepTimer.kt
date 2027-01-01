@@ -26,6 +26,8 @@ class SleepTimer(
     private companion object {
         private const val TIMER_TICK_MS = 1000L
         private const val FADE_OUT_WINDOW_MS = 60_000L
+        const val END_OF_SONG_MINUTES = -1
+        const val END_OF_QUEUE_MINUTES = -2
     }
 
     private var sleepTimerJob: Job? = null
@@ -33,12 +35,14 @@ class SleepTimer(
         private set
     var pauseWhenSongEnd by mutableStateOf(false)
         private set
+    var pauseWhenQueueEnd by mutableStateOf(false)
+        private set
     var stopAfterCurrentSongOnTimeout by mutableStateOf(false)
         private set
     var fadeOutEnabled by mutableStateOf(false)
         private set
     val isActive: Boolean
-        get() = triggerTime != -1L || pauseWhenSongEnd
+        get() = triggerTime != -1L || pauseWhenSongEnd || pauseWhenQueueEnd
 
     fun start(minute: Int) {
         start(
@@ -58,50 +62,74 @@ class SleepTimer(
         updateVolumeMultiplier(1f)
         fadeOutEnabled = fadeOut
 
-        if (minute == -1) {
-            pauseWhenSongEnd = true
-            stopAfterCurrentSongOnTimeout = false
-            triggerTime = -1L
-            if (fadeOutEnabled) {
+        when (minute) {
+            END_OF_SONG_MINUTES -> {
+                pauseWhenSongEnd = true
+                pauseWhenQueueEnd = false
+                stopAfterCurrentSongOnTimeout = false
+                triggerTime = -1L
+                if (fadeOutEnabled) {
+                    sleepTimerJob =
+                        scope.launch {
+                            while (this@SleepTimer.isActive) {
+                                updateVolumeMultiplierForCurrentSong()
+                                delay(TIMER_TICK_MS)
+                            }
+                        }
+                }
+            }
+            END_OF_QUEUE_MINUTES -> {
+                pauseWhenSongEnd = false
+                pauseWhenQueueEnd = true
+                stopAfterCurrentSongOnTimeout = false
+                triggerTime = -1L
+                if (fadeOutEnabled) {
+                    sleepTimerJob =
+                        scope.launch {
+                            while (this@SleepTimer.isActive) {
+                                if (!hasNextQueueItem()) {
+                                    updateVolumeMultiplierForCurrentSong()
+                                } else {
+                                    updateVolumeMultiplier(1f)
+                                }
+                                delay(TIMER_TICK_MS)
+                            }
+                        }
+                }
+            }
+            else -> {
+                pauseWhenSongEnd = false
+                pauseWhenQueueEnd = false
+                stopAfterCurrentSongOnTimeout = stopAfterCurrentSong
+                triggerTime = System.currentTimeMillis() + minute.minutes.inWholeMilliseconds
                 sleepTimerJob =
                     scope.launch {
                         while (this@SleepTimer.isActive) {
-                            updateVolumeMultiplierForCurrentSong()
+                            if (triggerTime != -1L) {
+                                val remainingMs = triggerTime - System.currentTimeMillis()
+                                if (remainingMs <= 0L) {
+                                    triggerTime = -1L
+                                    if (stopAfterCurrentSongOnTimeout) {
+                                        pauseWhenSongEnd = true
+                                        stopAfterCurrentSongOnTimeout = false
+                                        if (!fadeOutEnabled) {
+                                            break
+                                        }
+                                    } else {
+                                        completeTimerAndPause()
+                                        break
+                                    }
+                                } else if (fadeOutEnabled && !stopAfterCurrentSongOnTimeout) {
+                                    updateVolumeMultiplierForRemainingTime(remainingMs)
+                                }
+                            } else if (pauseWhenSongEnd && fadeOutEnabled) {
+                                updateVolumeMultiplierForCurrentSong()
+                            }
+
                             delay(TIMER_TICK_MS)
                         }
                     }
             }
-        } else {
-            pauseWhenSongEnd = false
-            stopAfterCurrentSongOnTimeout = stopAfterCurrentSong
-            triggerTime = System.currentTimeMillis() + minute.minutes.inWholeMilliseconds
-            sleepTimerJob =
-                scope.launch {
-                    while (this@SleepTimer.isActive) {
-                        if (triggerTime != -1L) {
-                            val remainingMs = triggerTime - System.currentTimeMillis()
-                            if (remainingMs <= 0L) {
-                                triggerTime = -1L
-                                if (stopAfterCurrentSongOnTimeout) {
-                                    pauseWhenSongEnd = true
-                                    stopAfterCurrentSongOnTimeout = false
-                                    if (!fadeOutEnabled) {
-                                        break
-                                    }
-                                } else {
-                                    completeTimerAndPause()
-                                    break
-                                }
-                            } else if (fadeOutEnabled && !stopAfterCurrentSongOnTimeout) {
-                                updateVolumeMultiplierForRemainingTime(remainingMs)
-                            }
-                        } else if (pauseWhenSongEnd && fadeOutEnabled) {
-                            updateVolumeMultiplierForCurrentSong()
-                        }
-
-                        delay(TIMER_TICK_MS)
-                    }
-                }
         }
     }
 
@@ -111,7 +139,7 @@ class SleepTimer(
      * is active, this will pause the player and deactivate the timer.
      */
     fun notifySongTransition() {
-        if (pauseWhenSongEnd) {
+        if (pauseWhenSongEnd || (pauseWhenQueueEnd && player.currentMediaItemIndex == 0)) {
             completeTimerAndPause()
         }
     }
@@ -120,6 +148,7 @@ class SleepTimer(
         sleepTimerJob?.cancel()
         sleepTimerJob = null
         pauseWhenSongEnd = false
+        pauseWhenQueueEnd = false
         stopAfterCurrentSongOnTimeout = false
         fadeOutEnabled = false
         triggerTime = -1L
@@ -132,21 +161,34 @@ class SleepTimer(
     ) {
         if (pauseWhenSongEnd) {
             completeTimerAndPause()
+        } else if (pauseWhenQueueEnd &&
+            reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+            player.currentMediaItemIndex == 0
+        ) {
+            completeTimerAndPause()
         }
     }
 
     override fun onPlaybackStateChanged(
         @Player.State playbackState: Int,
     ) {
-        if (playbackState == Player.STATE_ENDED && pauseWhenSongEnd) {
+        if (playbackState == Player.STATE_ENDED && (pauseWhenSongEnd || pauseWhenQueueEnd)) {
             completeTimerAndPause()
         }
     }
+
+    private fun hasNextQueueItem(): Boolean =
+        try {
+            player.mediaItemCount > 0 && player.currentMediaItemIndex < player.mediaItemCount - 1
+        } catch (_: Exception) {
+            false
+        }
 
     private fun completeTimerAndPause() {
         sleepTimerJob?.cancel()
         sleepTimerJob = null
         pauseWhenSongEnd = false
+        pauseWhenQueueEnd = false
         stopAfterCurrentSongOnTimeout = false
         fadeOutEnabled = false
         triggerTime = -1L

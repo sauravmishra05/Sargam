@@ -26,6 +26,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -45,80 +46,90 @@ constructor(
     database: MusicDatabase,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
-    val playlistId = savedStateHandle.get<String>("playlistId")!!
-    val playlist =
-        database
-            .playlist(playlistId)
-            .stateIn(viewModelScope, SharingStarted.Lazily, null)
+    val playlistId = savedStateHandle.get<String>("playlistId").orEmpty()
+    val playlist: StateFlow<com.metrolist.music.db.entities.Playlist?> =
+        if (playlistId.isBlank()) {
+            MutableStateFlow<com.metrolist.music.db.entities.Playlist?>(null).asStateFlow()
+        } else {
+            database
+                .playlist(playlistId)
+                .stateIn(viewModelScope, SharingStarted.Lazily, null)
+        }
 
     private val _onlinePlaylist = MutableStateFlow<PlaylistItem?>(null)
     val onlinePlaylist: StateFlow<PlaylistItem?> = _onlinePlaylist
     val playlistSongs: StateFlow<List<PlaylistSong>> =
-        combine(
-            database.playlistSongs(playlistId),
-            context.dataStore.data
-                .map {
-                    Triple(
-                        it[PlaylistSongSortTypeKey].toEnum(PlaylistSongSortType.CUSTOM),
-                        it[PlaylistSongSortDescendingKey] ?: true,
-                        it[HideVideoSongsKey] ?: false
-                    )
-                }.distinctUntilChanged(),
-        ) { songs, (sortType, sortDescending, hideVideoSongs) ->
-            val filteredSongs = if (hideVideoSongs) {
-                songs.filter { !it.song.song.isVideo }
-            } else {
-                songs
-            }
-            when (sortType) {
-                PlaylistSongSortType.CUSTOM -> filteredSongs
-                PlaylistSongSortType.CREATE_DATE -> filteredSongs.sortedBy { it.map.id }
-                PlaylistSongSortType.NAME -> {
-                    val collator = Collator.getInstance(Locale.getDefault())
-                    collator.strength = Collator.PRIMARY
-                    filteredSongs.sortedWith(compareBy(collator) { it.song.song.title })
+        if (playlistId.isBlank()) {
+            MutableStateFlow<List<PlaylistSong>>(emptyList()).asStateFlow()
+        } else {
+            combine(
+                database.playlistSongs(playlistId),
+                context.dataStore.data
+                    .map {
+                        Triple(
+                            it[PlaylistSongSortTypeKey].toEnum(PlaylistSongSortType.CUSTOM),
+                            it[PlaylistSongSortDescendingKey] ?: true,
+                            it[HideVideoSongsKey] ?: false
+                        )
+                    }.distinctUntilChanged(),
+            ) { songs, (sortType, sortDescending, hideVideoSongs) ->
+                val filteredSongs = if (hideVideoSongs) {
+                    songs.filter { !it.song.song.isVideo }
+                } else {
+                    songs
                 }
-                PlaylistSongSortType.ARTIST -> {
-                    val collator = Collator.getInstance(Locale.getDefault())
-                    collator.strength = Collator.PRIMARY
-                    filteredSongs
-                        .sortedWith(compareBy(collator) { song -> song.song.artists.joinToString("") { it.name } })
-                        .groupBy { it.song.album?.title }
-                        .flatMap { (_, songsByAlbum) ->
-                            songsByAlbum.sortedBy {
-                                it.song.artists.joinToString(
-                                    ""
-                                ) { it.name }
+                when (sortType) {
+                    PlaylistSongSortType.CUSTOM -> filteredSongs
+                    PlaylistSongSortType.CREATE_DATE -> filteredSongs.sortedBy { it.map.id }
+                    PlaylistSongSortType.NAME -> {
+                        val collator = Collator.getInstance(Locale.getDefault())
+                        collator.strength = Collator.PRIMARY
+                        filteredSongs.sortedWith(compareBy(collator) { it.song.song.title })
+                    }
+                    PlaylistSongSortType.ARTIST -> {
+                        val collator = Collator.getInstance(Locale.getDefault())
+                        collator.strength = Collator.PRIMARY
+                        filteredSongs
+                            .sortedWith(compareBy(collator) { song -> song.song.artists.joinToString("") { it.name } })
+                            .groupBy { it.song.album?.title }
+                            .flatMap { (_, songsByAlbum) ->
+                                songsByAlbum.sortedBy {
+                                    it.song.artists.joinToString(
+                                        ""
+                                    ) { it.name }
+                                }
                             }
-                        }
-                }
+                    }
 
-                PlaylistSongSortType.PLAY_TIME -> filteredSongs.sortedBy { it.song.song.totalPlayTime }
-            }.reversed(sortDescending && sortType != PlaylistSongSortType.CUSTOM)
-        }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+                    PlaylistSongSortType.PLAY_TIME -> filteredSongs.sortedBy { it.song.song.totalPlayTime }
+                }.reversed(sortDescending && sortType != PlaylistSongSortType.CUSTOM)
+            }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+        }
 
     init {
-        viewModelScope.launch {
-            val sortedSongs =
-                playlistSongs.first().sortedWith(compareBy({ it.map.position }, { it.map.id }))
-            database.transaction {
-                sortedSongs.forEachIndexed { index, playlistSong ->
-                    if (playlistSong.map.position != index) {
-                        update(playlistSong.map.copy(position = index))
+        if (playlistId.isNotBlank()) {
+            viewModelScope.launch {
+                val sortedSongs =
+                    playlistSongs.first().sortedWith(compareBy({ it.map.position }, { it.map.id }))
+                database.transaction {
+                    sortedSongs.forEachIndexed { index, playlistSong ->
+                        if (playlistSong.map.position != index) {
+                            update(playlistSong.map.copy(position = index))
+                        }
                     }
                 }
             }
-        }
 
-        viewModelScope.launch {
-            val localPlaylist = playlist.first { it != null }
-            val browseId = localPlaylist?.playlist?.browseId
-            if (browseId != null) {
-                val page = withContext(Dispatchers.IO) {
-                    YouTube.playlist(browseId).getOrNull()
+            viewModelScope.launch {
+                val localPlaylist = playlist.first { it != null }
+                val browseId = localPlaylist?.playlist?.browseId
+                if (browseId != null) {
+                    val page = withContext(Dispatchers.IO) {
+                        YouTube.playlist(browseId).getOrNull()
+                    }
+                    val online = page?.playlist
+                    _onlinePlaylist.value = online
                 }
-                val online = page?.playlist
-                _onlinePlaylist.value = online
             }
         }
     }

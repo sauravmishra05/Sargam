@@ -27,15 +27,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -44,8 +43,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +54,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -71,10 +69,16 @@ import com.metrolist.music.LocalPlayerAwareWindowInsets
 import com.metrolist.music.R
 import com.metrolist.music.eq.SargamAudioEngine
 import com.metrolist.music.eq.SargamSoundMode
+import com.metrolist.music.ui.component.DefaultDialog
+import com.metrolist.music.ui.component.SargamTopAppBar
+import com.metrolist.music.ui.component.SargamTopBarIconButton
+import com.metrolist.music.ui.theme.SargamEmeraldAccent
+import com.metrolist.music.ui.theme.liquidGlassCard
 import timber.log.Timber
 import java.util.Locale
 import kotlin.math.abs
 
+@OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("LocalContextGetResourceValueCall")
 @Composable
 fun EqScreen(
@@ -128,27 +132,19 @@ fun EqScreen(
         }
     }
 
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val accentColor = if (isDark) SargamEmeraldAccent else MaterialTheme.colorScheme.primary
+    val cardShape = RoundedCornerShape(22.dp)
+
     Scaffold(
+        containerColor = Color.Transparent,
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = stringResource(R.string.equalizer_header),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = { navController.navigateUp() }) {
-                        Icon(
-                            painter = painterResource(R.drawable.arrow_back),
-                            contentDescription = null
-                        )
-                    }
-                },
+            SargamTopAppBar(
+                title = stringResource(R.string.equalizer_header),
+                onNavigateUp = { navController.navigateUp() },
                 actions = {
                     Box {
-                        IconButton(onClick = { showAddMenu = true }) {
+                        SargamTopBarIconButton(onClick = { showAddMenu = true }) {
                             Icon(
                                 painter = painterResource(R.drawable.more_vert),
                                 contentDescription = stringResource(R.string.more_options)
@@ -187,9 +183,6 @@ fun EqScreen(
                         }
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Transparent
-                )
             )
         }
     ) { paddingValues ->
@@ -207,20 +200,21 @@ fun EqScreen(
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (state.engineEnabled) {
-                            MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainer
-                        }
-                    )
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .liquidGlassCard(
+                            shape = cardShape,
+                            borderColor = if (state.engineEnabled) accentColor.copy(alpha = 0.45f) else null,
+                            elevation = 0.dp,
+                            isDark = isDark,
+                        ),
+                    shape = cardShape,
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
+                            .padding(18.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
@@ -244,7 +238,7 @@ fun EqScreen(
                                         .size(8.dp)
                                         .background(
                                             color = if (state.engineEnabled) {
-                                                MaterialTheme.colorScheme.primary
+                                                accentColor
                                             } else {
                                                 MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
                                             },
@@ -261,9 +255,9 @@ fun EqScreen(
                                         stringResource(R.string.software_dsp_active)
                                     },
                                     style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Medium,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = if (state.engineEnabled) {
-                                        MaterialTheme.colorScheme.primary
+                                        accentColor
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     }
@@ -275,8 +269,8 @@ fun EqScreen(
                             checked = state.engineEnabled,
                             onCheckedChange = { viewModel.setEngineEnabled(it) },
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                                checkedTrackColor = MaterialTheme.colorScheme.primary
+                                checkedThumbColor = if (isDark) Color.Black else MaterialTheme.colorScheme.onPrimary,
+                                checkedTrackColor = accentColor,
                             )
                         )
                     }
@@ -344,12 +338,12 @@ fun EqScreen(
                                     }
                                 } else null,
                                 colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                                    selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary,
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainer
+                                    selectedContainerColor = accentColor,
+                                    selectedLabelColor = if (isDark) Color.Black else MaterialTheme.colorScheme.onPrimary,
+                                    selectedLeadingIconColor = if (isDark) Color.Black else MaterialTheme.colorScheme.onPrimary,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = if (isDark) 0.45f else 0.72f),
                                 ),
-                                shape = RoundedCornerShape(20.dp)
+                                shape = CircleShape
                             )
                         }
                     }
@@ -358,21 +352,26 @@ fun EqScreen(
 
             // Sound Mode Description Card
             item {
+                val descShape = RoundedCornerShape(18.dp)
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainer
-                    ),
-                    shape = RoundedCornerShape(12.dp)
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .liquidGlassCard(
+                            shape = descShape,
+                            elevation = 0.dp,
+                            isDark = isDark,
+                        ),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    shape = descShape,
                 ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
+                    Column(modifier = Modifier.padding(14.dp)) {
                         Text(
                             text = state.currentMode.displayName,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
+                            color = accentColor,
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
@@ -389,11 +388,15 @@ fun EqScreen(
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainer
-                    ),
-                    shape = RoundedCornerShape(16.dp)
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .liquidGlassCard(
+                            shape = cardShape,
+                            elevation = 0.dp,
+                            isDark = isDark,
+                        ),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    shape = cardShape,
                 ) {
                     Column(
                         modifier = Modifier
@@ -464,11 +467,15 @@ fun EqScreen(
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainer
-                    )
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .liquidGlassCard(
+                            shape = cardShape,
+                            elevation = 0.dp,
+                            isDark = isDark,
+                        ),
+                    shape = cardShape,
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Row(
@@ -492,7 +499,7 @@ fun EqScreen(
                                 text = String.format(Locale.US, "%.2fx", state.stereoWidth),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
+                                color = accentColor,
                             )
                         }
 
@@ -504,8 +511,8 @@ fun EqScreen(
                             valueRange = 1.0f..1.5f,
                             enabled = state.engineEnabled,
                             colors = SliderDefaults.colors(
-                                thumbColor = MaterialTheme.colorScheme.primary,
-                                activeTrackColor = MaterialTheme.colorScheme.primary
+                                thumbColor = accentColor,
+                                activeTrackColor = accentColor,
                             )
                         )
                     }
@@ -516,16 +523,20 @@ fun EqScreen(
 
     // Error Dialog
     if (showError != null) {
-        AlertDialog(
-            onDismissRequest = { showError = null },
+        DefaultDialog(
+            onDismiss = { showError = null },
             title = { Text(stringResource(R.string.import_error_title)) },
-            text = { Text(showError ?: "") },
-            confirmButton = {
+            buttons = {
                 TextButton(onClick = { showError = null }) {
                     Text(stringResource(android.R.string.ok))
                 }
-            }
-        )
+            },
+        ) {
+            Text(
+                text = showError ?: "",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
     }
 }
 
@@ -540,8 +551,9 @@ private fun VerticalBandSlider(
     onGainChange: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val primaryColor = MaterialTheme.colorScheme.primary
-    val surfaceColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val primaryColor = if (isDark) SargamEmeraldAccent else MaterialTheme.colorScheme.primary
+    val surfaceColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDark) 0.35f else 0.55f)
     val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
     val outlineColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
 

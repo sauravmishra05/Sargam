@@ -18,6 +18,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.os.Bundle
 import android.widget.RemoteViews
+import androidx.annotation.VisibleForTesting
 import coil3.ImageLoader
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
@@ -25,18 +26,65 @@ import coil3.request.crossfade
 import coil3.toBitmap
 import com.metrolist.music.MainActivity
 import com.metrolist.music.R
+import com.metrolist.music.auth.UserSessionDataManager
 import com.metrolist.music.db.MusicDatabase
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
+import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
+
+@EntryPoint
+@InstallIn(SingletonComponent::class)
+interface PlaybackWidgetEntryPoint {
+    fun metrolistWidgetManager(): MetrolistWidgetManager
+
+    fun playlistWidgetManager(): PlaylistWidgetManager
+
+    fun userSessionDataManager(): UserSessionDataManager
+}
+
+internal interface WidgetDependencies {
+    val metrolistWidgetManager: MetrolistWidgetManager
+    val playlistWidgetManager: PlaylistWidgetManager
+    val userSessionDataManager: UserSessionDataManager
+}
+
+internal object WidgetDependenciesResolver {
+    @VisibleForTesting
+    internal var testProvider: ((Context) -> WidgetDependencies?)? = null
+
+    fun resolve(context: Context): WidgetDependencies? {
+        testProvider?.let { provider ->
+            return provider(context)
+        }
+        val entryPoint = runCatching {
+            EntryPointAccessors.fromApplication(
+                context.applicationContext,
+                PlaybackWidgetEntryPoint::class.java,
+            )
+        }.getOrNull() ?: return null
+        return object : WidgetDependencies {
+            override val metrolistWidgetManager: MetrolistWidgetManager =
+                entryPoint.metrolistWidgetManager()
+            override val playlistWidgetManager: PlaylistWidgetManager =
+                entryPoint.playlistWidgetManager()
+            override val userSessionDataManager: UserSessionDataManager =
+                entryPoint.userSessionDataManager()
+        }
+    }
+}
 
 @Singleton
 class MetrolistWidgetManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val database: MusicDatabase,
     private val playlistWidgetManager: PlaylistWidgetManager,
+    private val userSessionDataManager: UserSessionDataManager,
 ) {
     private val imageLoader by lazy {
         ImageLoader.Builder(context)
@@ -45,9 +93,56 @@ class MetrolistWidgetManager @Inject constructor(
     }
 
     // Cache for album art to avoid reloading
+    @Volatile
     private var cachedArtworkUri: String? = null
+    @Volatile
     private var cachedAlbumArt: Bitmap? = null
+    @Volatile
     private var cachedCircularAlbumArt: Bitmap? = null
+    @Volatile
+    private var lastSessionUid: String? = null
+
+    fun clearArtworkCache() {
+        cachedArtworkUri = null
+        cachedAlbumArt = null
+        cachedCircularAlbumArt = null
+    }
+
+    suspend fun onSessionChanged(activeUid: String?) {
+        val changed = activeUid == null || activeUid != lastSessionUid
+        lastSessionUid = activeUid
+        if (changed) {
+            updateIdleWidgets(includePlaylistWidget = false)
+        }
+        playlistWidgetManager.onSessionChanged(activeUid)
+    }
+
+    suspend fun refreshWidgetsWhenServiceStopped() {
+        val activeUid = userSessionDataManager.workspaceKey
+        lastSessionUid = activeUid
+        updateIdleWidgets(includePlaylistWidget = false)
+        if (activeUid == null) {
+            playlistWidgetManager.onSessionChanged(null)
+        } else {
+            playlistWidgetManager.updateIdleWidgets()
+        }
+    }
+
+    suspend fun updateIdleWidgets(includePlaylistWidget: Boolean = true) {
+        clearArtworkCache()
+        updateMusicAndTurntableWidgetsInternal(
+            title = context.getString(R.string.no_song_playing),
+            artist = context.getString(R.string.tap_to_open),
+            artworkUri = null,
+            isPlaying = false,
+            isLiked = false,
+            duration = 0L,
+            currentPosition = 0L,
+        )
+        if (includePlaylistWidget) {
+            playlistWidgetManager.updateIdleWidgets()
+        }
+    }
 
     suspend fun updateWidgets(
         title: String,
@@ -58,20 +153,66 @@ class MetrolistWidgetManager @Inject constructor(
         duration: Long = 0,
         currentPosition: Long = 0
     ) {
+        val currentUid = userSessionDataManager.workspaceKey
+        val isSignedIn = currentUid != null
+        if (!isSignedIn) {
+            lastSessionUid = null
+            updateIdleWidgets(includePlaylistWidget = true)
+            return
+        }
+        if (lastSessionUid != currentUid) {
+            clearArtworkCache()
+            lastSessionUid = currentUid
+        }
+
+        updateMusicAndTurntableWidgetsInternal(
+            title = title,
+            artist = artist,
+            artworkUri = artworkUri,
+            isPlaying = isPlaying,
+            isLiked = isLiked,
+            duration = duration,
+            currentPosition = currentPosition,
+        )
+
+        playlistWidgetManager.updateWidgets(
+            title = title,
+            artist = artist,
+            artworkUri = artworkUri,
+            isPlaying = isPlaying,
+            isLiked = isLiked,
+            duration = duration,
+            currentPosition = currentPosition,
+        )
+    }
+
+    private suspend fun updateMusicAndTurntableWidgetsInternal(
+        title: String,
+        artist: String,
+        artworkUri: String?,
+        isPlaying: Boolean,
+        isLiked: Boolean,
+        duration: Long = 0,
+        currentPosition: Long = 0,
+    ) {
         val appWidgetManager = AppWidgetManager.getInstance(context)
 
         // Use cached album art if URI hasn't changed, otherwise load new one
         val albumArt: Bitmap?
         val circularAlbumArt: Bitmap?
-        
-        if (artworkUri != null && artworkUri == cachedArtworkUri && cachedAlbumArt != null) {
+
+        if (artworkUri == null) {
+            clearArtworkCache()
+            albumArt = null
+            circularAlbumArt = null
+        } else if (artworkUri == cachedArtworkUri && cachedAlbumArt != null) {
             albumArt = cachedAlbumArt
             circularAlbumArt = cachedCircularAlbumArt
         } else {
-            albumArt = artworkUri?.let { loadAlbumArt(it, 300) }
+            albumArt = loadAlbumArt(artworkUri, 300)
             circularAlbumArt = albumArt?.let { getCircularBitmap(it) }
             // Update cache
-            cachedArtworkUri = artworkUri
+            cachedArtworkUri = artworkUri.takeIf { albumArt != null }
             cachedAlbumArt = albumArt
             cachedCircularAlbumArt = circularAlbumArt
         }
@@ -109,16 +250,6 @@ class MetrolistWidgetManager @Inject constructor(
                 appWidgetManager.updateAppWidget(widgetId, turntableViews)
             }
         }
-
-        playlistWidgetManager.updateWidgets(
-            title = title,
-            artist = artist,
-            artworkUri = artworkUri,
-            isPlaying = isPlaying,
-            isLiked = isLiked,
-            duration = duration,
-            currentPosition = currentPosition,
-        )
     }
 
     private fun createRemoteViewsForSize(
@@ -360,23 +491,35 @@ class MetrolistWidgetManager @Inject constructor(
     
     private fun getCircularDefaultIcon(): Bitmap {
         // Get the launcher icon and make it circular
-        val drawable = context.packageManager.getApplicationIcon(context.packageName)
+        val drawable = runCatching {
+            context.packageManager.getApplicationIcon(context.packageName)
+        }.getOrElse {
+            runCatching { context.packageManager.getApplicationIcon(context.applicationInfo) }.getOrNull()
+        }
         val size = 300
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        drawable.setBounds(0, 0, size, size)
-        drawable.draw(canvas)
+        drawable?.apply {
+            setBounds(0, 0, size, size)
+            draw(canvas)
+        }
         return getCircularBitmap(bitmap)
     }
-    
+
     private fun getRoundedDefaultIcon(cornerRadius: Float): Bitmap {
         // Get the launcher icon and make it rounded
-        val drawable = context.packageManager.getApplicationIcon(context.packageName)
+        val drawable = runCatching {
+            context.packageManager.getApplicationIcon(context.packageName)
+        }.getOrElse {
+            runCatching { context.packageManager.getApplicationIcon(context.applicationInfo) }.getOrNull()
+        }
         val size = 300
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        drawable.setBounds(0, 0, size, size)
-        drawable.draw(canvas)
+        drawable?.apply {
+            setBounds(0, 0, size, size)
+            draw(canvas)
+        }
         return getRoundedCornerBitmap(bitmap, cornerRadius)
     }
 

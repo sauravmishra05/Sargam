@@ -10,11 +10,13 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
+import androidx.core.content.IntentCompat
 import androidx.media3.common.util.NotificationUtil
 import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadNotificationHelper
+import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
 import androidx.media3.exoplayer.scheduler.PlatformScheduler
 import androidx.media3.exoplayer.scheduler.Scheduler
@@ -35,9 +37,32 @@ class ExoDownloadService : DownloadService(
     lateinit var downloadUtil: DownloadUtil
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == REMOVE_ALL_PENDING_DOWNLOADS) {
-            downloadManager.currentDownloads.forEach { download ->
-                downloadManager.removeDownload(download.request.id)
+        when (intent?.action) {
+            REMOVE_ALL_PENDING_DOWNLOADS -> {
+                downloadManager.currentDownloads.forEach { download ->
+                    val contentId = download.request.id
+                    if (downloadUtil.releaseDownloadOwnership(contentId)) {
+                        downloadManager.removeDownload(contentId)
+                    }
+                }
+            }
+            ACTION_ADD_DOWNLOAD -> {
+                if (downloadUtil.getCurrentOwnerUid() == null) {
+                    return START_NOT_STICKY
+                }
+                val request = IntentCompat.getParcelableExtra(
+                    intent,
+                    KEY_DOWNLOAD_REQUEST,
+                    DownloadRequest::class.java,
+                )
+                request?.let { downloadUtil.claimDownloadOwnership(it.id) }
+            }
+            ACTION_REMOVE_DOWNLOAD -> {
+                val contentId = intent.getStringExtra(KEY_CONTENT_ID)
+                if (contentId != null && !downloadUtil.releaseDownloadOwnership(contentId)) {
+                    // Another user profile still owns this offline audio track; keep underlying cache intact.
+                    return START_NOT_STICKY
+                }
             }
         }
         return super.onStartCommand(intent, flags, startId)

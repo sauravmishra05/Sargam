@@ -39,9 +39,11 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -72,8 +74,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
@@ -93,6 +97,9 @@ import com.metrolist.music.R
 import com.metrolist.music.constants.CropAlbumArtKey
 import com.metrolist.music.constants.DarkModeKey
 import com.metrolist.music.constants.MiniPlayerHeight
+import com.metrolist.music.constants.MiniPlayerHapticsKey
+import com.metrolist.music.constants.MiniPlayerSwipeAction
+import com.metrolist.music.constants.MiniPlayerSwipeActionKey
 import com.metrolist.music.constants.PureBlackMiniPlayerKey
 import com.metrolist.music.constants.SwipeSensitivityKey
 import com.metrolist.music.constants.SwipeThumbnailKey
@@ -226,11 +233,14 @@ private fun NewMiniPlayer(
     // Swipe settings
     val swipeSensitivity by rememberPreference(SwipeSensitivityKey, 0.73f)
     val swipeThumbnailPref by rememberPreference(SwipeThumbnailKey, true)
+    val miniPlayerHaptics by rememberPreference(MiniPlayerHapticsKey, true)
+    val miniPlayerSwipeAction by rememberEnumPreference(MiniPlayerSwipeActionKey, MiniPlayerSwipeAction.TRACK)
+    val haptic = LocalHapticFeedback.current
 
     // Disable swipe for Listen Together guests
     val listenTogetherManager = LocalListenTogetherManager.current
     val isListenTogetherGuest = listenTogetherManager?.let { it.isInRoom && !it.isHost } ?: false
-    val swipeThumbnail = swipeThumbnailPref && !isListenTogetherGuest
+    val swipeThumbnail = swipeThumbnailPref && !isListenTogetherGuest && miniPlayerSwipeAction != MiniPlayerSwipeAction.OFF
 
     val layoutDirection = LocalLayoutDirection.current
     val coroutineScope = rememberCoroutineScope()
@@ -241,6 +251,10 @@ private fun NewMiniPlayer(
     val isTabletLandscape =
         remember(windowInfo.containerSize.width, configuration.orientation) {
             (windowInfo.containerSize.width / density.density) >= 600f && configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        }
+    val isCompactWidth =
+        remember(windowInfo.containerSize.width, density.density) {
+            (windowInfo.containerSize.width / density.density) < 360f
         }
 
     // Swipe animation state
@@ -337,8 +351,9 @@ private fun NewMiniPlayer(
                                 onHorizontalDrag = { _, dragAmount ->
                                     val adjustedDragAmount =
                                         if (layoutDirection == LayoutDirection.Rtl) -dragAmount else dragAmount
-                                    val canSkipPrevious = playerConnection.player.previousMediaItemIndex != -1
-                                    val canSkipNext = playerConnection.player.nextMediaItemIndex != -1
+                                    val player = playerConnection.getPlayerOrNull()
+                                    val canSkipPrevious = player != null && player.previousMediaItemIndex != -1
+                                    val canSkipNext = player != null && player.nextMediaItemIndex != -1
                                     val tryingToSwipeRight = adjustedDragAmount > 0
                                     val tryingToSwipeLeft = adjustedDragAmount < 0
                                     val allowLeft = tryingToSwipeLeft && canSkipNext
@@ -348,7 +363,7 @@ private fun NewMiniPlayer(
                                         (tryingToSwipeRight && !canSkipPrevious && offsetXAnimatable.value < 0) ||
                                             (tryingToSwipeLeft && !canSkipNext && offsetXAnimatable.value > 0)
 
-                                    if (allowLeft || allowRight || canReturnToCenter) {
+                                    if (allowLeft || allowRight || canReturnToCenter || miniPlayerSwipeAction == MiniPlayerSwipeAction.LIKE) {
                                         totalDragDistance += kotlin.math.abs(adjustedDragAmount)
                                         coroutineScope.launch {
                                             offsetXAnimatable.snapTo(offsetXAnimatable.value + adjustedDragAmount)
@@ -362,15 +377,27 @@ private fun NewMiniPlayer(
                                     val minDistanceThreshold = 50f
                                     val velocityThreshold = (swipeSensitivity * -8.25f) + 8.5f
 
-                                    val shouldChangeSong =
+                                    val shouldTriggerSwipe =
                                         (kotlin.math.abs(currentOffset) > minDistanceThreshold && velocity > velocityThreshold) ||
                                             (kotlin.math.abs(currentOffset) > autoSwipeThreshold)
 
-                                    if (shouldChangeSong) {
-                                        if (currentOffset > 0 && canSkipPrevious) {
-                                            playerConnection.player.seekToPreviousMediaItem()
-                                        } else if (currentOffset <= 0 && canSkipNext) {
-                                            playerConnection.player.seekToNext()
+                                    if (shouldTriggerSwipe) {
+                                        when (miniPlayerSwipeAction) {
+                                            MiniPlayerSwipeAction.TRACK -> {
+                                                val player = playerConnection.getPlayerOrNull()
+                                                if (currentOffset > 0 && canSkipPrevious) {
+                                                    if (miniPlayerHaptics) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    player?.seekToPreviousMediaItem()
+                                                } else if (currentOffset <= 0 && canSkipNext) {
+                                                    if (miniPlayerHaptics) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    player?.seekToNext()
+                                                }
+                                            }
+                                            MiniPlayerSwipeAction.LIKE -> {
+                                                if (miniPlayerHaptics) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                playerConnection.toggleLike()
+                                            }
+                                            MiniPlayerSwipeAction.OFF -> Unit
                                         }
                                     }
                                     coroutineScope.launch {
@@ -461,7 +488,7 @@ private fun NewMiniPlayer(
                     listenTogetherManager = listenTogetherManager,
                 )
 
-                Spacer(modifier = Modifier.width(16.dp))
+                Spacer(modifier = Modifier.width(if (isCompactWidth) 10.dp else 14.dp))
 
                 // Song info - isolated composable
                 NewMiniPlayerSongInfo(
@@ -471,7 +498,7 @@ private fun NewMiniPlayer(
                     modifier = Modifier.weight(1f),
                 )
 
-                Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(if (isCompactWidth) 4.dp else 8.dp))
 
                 // Cast indicator
                 if (isCasting) {
@@ -481,23 +508,23 @@ private fun NewMiniPlayer(
                         tint = primaryColor,
                         modifier = Modifier.size(20.dp),
                     )
-                    Spacer(modifier = Modifier.width(12.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                 }
 
-// Subscribe button - isolated composable
-                mediaMetadata?.artists?.firstOrNull()?.id?.let { artistId ->
-                    SubscribeButton(
-                        artistId = artistId,
-                        metadata = mediaMetadata!!,
-                        primaryColor = primaryColor,
-                        outlineColor = outlineColor,
-                        onSurfaceColor = onSurfaceColor,
-                    )
+                // Subscribe button - isolated composable (hidden on very narrow <360dp widths to preserve title legibility)
+                if (!isCompactWidth) {
+                    mediaMetadata?.artists?.firstOrNull()?.id?.let { artistId ->
+                        SubscribeButton(
+                            artistId = artistId,
+                            metadata = mediaMetadata!!,
+                            primaryColor = primaryColor,
+                            outlineColor = outlineColor,
+                            onSurfaceColor = onSurfaceColor,
+                        )
+                    }
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
-
-// Add to playlist button - isolated composable
+                // Add to playlist button - isolated composable
                 mediaMetadata?.let { metadata ->
                     AddToPlaylistButton(
                         onClick = {
@@ -514,15 +541,14 @@ private fun NewMiniPlayer(
                     )
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
-
-// Favorite button - isolated composable
-                mediaMetadata?.let { FavoriteButton(
-                    songId = it.id,
-                    errorColor = errorColor,
-                    outlineColor = outlineColor,
-                    onSurfaceColor = onSurfaceColor,
-                )
+                // Favorite button - isolated composable
+                mediaMetadata?.let {
+                    FavoriteButton(
+                        songId = it.id,
+                        errorColor = errorColor,
+                        outlineColor = outlineColor,
+                        onSurfaceColor = onSurfaceColor,
+                    )
                 }
             }
 
@@ -691,8 +717,10 @@ private fun NewMiniPlayerPlayButton(
                         if (isCasting) {
                             if (castIsPlaying) castHandler?.pause() else castHandler?.play()
                         } else if (playbackState == Player.STATE_ENDED) {
-                            playerConnection.player.seekTo(0, 0)
-                            playerConnection.player.playWhenReady = true
+                            playerConnection.getPlayerOrNull()?.let { player ->
+                                player.seekTo(0, 0)
+                                player.playWhenReady = true
+                            }
                         } else {
                             playerConnection.togglePlayPause()
                         }
@@ -732,7 +760,12 @@ private fun NewMiniPlayerPlayButton(
                                 R.drawable.play
                             },
                         ),
-                    contentDescription = null,
+                    contentDescription =
+                        if (isListenTogetherGuest) {
+                            stringResource(if (isMuted) R.string.unmute else R.string.mute)
+                        } else {
+                            stringResource(if (playbackState == Player.STATE_ENDED) R.string.retry else R.string.play)
+                        },
                     tint = Color.White,
                     modifier = Modifier.size(20.dp),
                 )
@@ -762,7 +795,7 @@ private fun NewMiniPlayerSongInfo(
                 text = metadata.title,
                 color = onSurfaceColor,
                 fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Clip,
                 modifier = Modifier.basicMarquee(iterations = 1, initialDelayMillis = 3000, velocity = 30.dp),
@@ -827,11 +860,14 @@ private fun LegacyMiniPlayer(
 
     val swipeSensitivity by rememberPreference(SwipeSensitivityKey, 0.73f)
     val swipeThumbnailPref by rememberPreference(SwipeThumbnailKey, true)
+    val miniPlayerHaptics by rememberPreference(MiniPlayerHapticsKey, true)
+    val miniPlayerSwipeAction by rememberEnumPreference(MiniPlayerSwipeActionKey, MiniPlayerSwipeAction.TRACK)
+    val haptic = LocalHapticFeedback.current
 
     // Disable swipe for Listen Together guests
     val listenTogetherManager = LocalListenTogetherManager.current
     val isListenTogetherGuest = listenTogetherManager?.let { it.isInRoom && !it.isHost } ?: false
-    val swipeThumbnail = swipeThumbnailPref && !isListenTogetherGuest
+    val swipeThumbnail = swipeThumbnailPref && !isListenTogetherGuest && miniPlayerSwipeAction != MiniPlayerSwipeAction.OFF
 
     val layoutDirection = LocalLayoutDirection.current
     val coroutineScope = rememberCoroutineScope()
@@ -863,20 +899,39 @@ private fun LegacyMiniPlayer(
 
     val interactionSource = remember { MutableInteractionSource() }
 
+    val isDark = isSystemInDarkTheme()
+    val usePureBlack = pureBlack && isDark
+    val glassShape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+    val rimBorderBrush =
+        remember(isDark, usePureBlack) {
+            Brush.verticalGradient(
+                colors =
+                    when {
+                        usePureBlack -> listOf(Color(0x2EFFFFFF), Color.Transparent)
+                        isDark -> listOf(Color(0x36FFFFFF), Color(0x0AFFFFFF), Color.Transparent)
+                        else -> listOf(Color.White.copy(alpha = 0.85f), Color.Transparent)
+                    },
+            )
+        }
+
     Box(
         modifier =
             modifier
                 .then(if (isTabletLandscape) Modifier.width(500.dp) else Modifier.fillMaxWidth())
                 .height(MiniPlayerHeight)
                 .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Horizontal))
-                .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+                .clip(glassShape)
                 .background(
-                    if (pureBlack && isSystemInDarkTheme()) {
+                    if (usePureBlack) {
                         Color.Black
+                    } else if (isDark) {
+                        MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f)
                     } else {
-                        MaterialTheme.colorScheme.surfaceContainer
+                        MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.96f)
                     },
-                ).clickable(
+                )
+                .border(width = 1.dp, brush = rimBorderBrush, shape = glassShape)
+                .clickable(
                     interactionSource = interactionSource,
                     indication = LocalIndication.current,
                     onClick = onClick
@@ -894,8 +949,9 @@ private fun LegacyMiniPlayer(
                                 onHorizontalDrag = { _, dragAmount ->
                                     val adjustedDragAmount =
                                         if (layoutDirection == LayoutDirection.Rtl) -dragAmount else dragAmount
-                                    val canSkipPrevious = playerConnection.player.previousMediaItemIndex != -1
-                                    val canSkipNext = playerConnection.player.nextMediaItemIndex != -1
+                                    val player = playerConnection.getPlayerOrNull()
+                                    val canSkipPrevious = player != null && player.previousMediaItemIndex != -1
+                                    val canSkipNext = player != null && player.nextMediaItemIndex != -1
                                     val tryingToSwipeRight = adjustedDragAmount > 0
                                     val tryingToSwipeLeft = adjustedDragAmount < 0
                                     val allowLeft = tryingToSwipeLeft && canSkipNext
@@ -905,7 +961,7 @@ private fun LegacyMiniPlayer(
                                         (tryingToSwipeRight && !canSkipPrevious && offsetXAnimatable.value < 0) ||
                                             (tryingToSwipeLeft && !canSkipNext && offsetXAnimatable.value > 0)
 
-                                    if (allowLeft || allowRight || canReturnToCenter) {
+                                    if (allowLeft || allowRight || canReturnToCenter || miniPlayerSwipeAction == MiniPlayerSwipeAction.LIKE) {
                                         totalDragDistance += kotlin.math.abs(adjustedDragAmount)
                                         coroutineScope.launch {
                                             offsetXAnimatable.snapTo(offsetXAnimatable.value + adjustedDragAmount)
@@ -919,15 +975,27 @@ private fun LegacyMiniPlayer(
                                     val minDistanceThreshold = 50f
                                     val velocityThreshold = (swipeSensitivity * -8.25f) + 8.5f
 
-                                    val shouldChangeSong =
+                                    val shouldTriggerSwipe =
                                         (kotlin.math.abs(currentOffset) > minDistanceThreshold && velocity > velocityThreshold) ||
                                             (kotlin.math.abs(currentOffset) > autoSwipeThreshold)
 
-                                    if (shouldChangeSong) {
-                                        if (currentOffset > 0 && canSkipPrevious) {
-                                            playerConnection.player.seekToPreviousMediaItem()
-                                        } else if (currentOffset <= 0 && canSkipNext) {
-                                            playerConnection.player.seekToNext()
+                                    if (shouldTriggerSwipe) {
+                                        when (miniPlayerSwipeAction) {
+                                            MiniPlayerSwipeAction.TRACK -> {
+                                                val player = playerConnection.getPlayerOrNull()
+                                                if (currentOffset > 0 && canSkipPrevious) {
+                                                    if (miniPlayerHaptics) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    player?.seekToPreviousMediaItem()
+                                                } else if (currentOffset <= 0 && canSkipNext) {
+                                                    if (miniPlayerHaptics) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    player?.seekToNext()
+                                                }
+                                            }
+                                            MiniPlayerSwipeAction.LIKE -> {
+                                                if (miniPlayerHaptics) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                playerConnection.toggleLike()
+                                            }
+                                            MiniPlayerSwipeAction.OFF -> Unit
                                         }
                                     }
                                     coroutineScope.launch { offsetXAnimatable.animateTo(0f, animationSpec) }
@@ -984,7 +1052,10 @@ private fun LegacyMiniPlayer(
                 enabled = canSkipNext && !isListenTogetherGuest,
                 onClick = if (isListenTogetherGuest) ({}) else ({ playerConnection.seekToNext() }),
             ) {
-                Icon(painter = painterResource(R.drawable.skip_next), contentDescription = null)
+                Icon(
+                    painter = painterResource(R.drawable.skip_next),
+                    contentDescription = stringResource(R.string.next),
+                )
             }
         }
 
@@ -1037,8 +1108,10 @@ private fun LegacyPlayPauseButton(
             if (isCasting) {
                 if (castIsPlaying) castHandler?.pause() else castHandler?.play()
             } else if (playbackState == Player.STATE_ENDED) {
-                playerConnection.player.seekTo(0, 0)
-                playerConnection.player.playWhenReady = true
+                playerConnection.getPlayerOrNull()?.let { player ->
+                    player.seekTo(0, 0)
+                    player.playWhenReady = true
+                }
             } else {
                 playerConnection.togglePlayPause()
             }
@@ -1054,7 +1127,13 @@ private fun LegacyPlayPauseButton(
                         else -> R.drawable.play
                     },
                 ),
-            contentDescription = null,
+            contentDescription =
+                when {
+                    isListenTogetherGuest -> stringResource(if (isMuted) R.string.unmute else R.string.mute)
+                    playbackState == Player.STATE_ENDED -> stringResource(R.string.retry)
+                    effectiveIsPlaying -> stringResource(R.string.pause)
+                    else -> stringResource(R.string.play)
+                },
         )
     }
 }
@@ -1163,22 +1242,25 @@ private fun SubscribeButton(
     val database = LocalDatabase.current
     val libraryArtist by database.artist(artistId).collectAsStateWithLifecycle(initialValue = null)
     val isSubscribed = libraryArtist?.artist?.bookmarkedAt != null
-
+    val interactionSource = remember { MutableInteractionSource() }
+    val contentDescription = stringResource(if (isSubscribed) R.string.subscribed else R.string.subscribe)
 
     Box(
         contentAlignment = Alignment.Center,
         modifier =
             Modifier
-                .size(40.dp)
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .pressScaleEffect(
+                    targetScale = 0.90f,
+                    interactionSource = interactionSource,
+                )
                 .clip(CircleShape)
-                .border(
-                    width = 1.dp,
-                    color = if (isSubscribed) primaryColor.copy(alpha = 0.5f) else outlineColor.copy(alpha = 0.3f),
-                    shape = CircleShape,
-                ).background(
-                    color = if (isSubscribed) primaryColor.copy(alpha = 0.1f) else Color.Transparent,
-                    shape = CircleShape,
-                ).clickable {
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
+                    role = Role.Button,
+                ) {
                     database.transaction {
                         val artist = libraryArtist?.artist
                         if (artist != null) {
@@ -1198,12 +1280,29 @@ private fun SubscribeButton(
                     }
                 },
     ) {
-        Icon(
-            painter = painterResource(if (isSubscribed) R.drawable.subscribed else R.drawable.subscribe),
-            contentDescription = null,
-            tint = if (isSubscribed) primaryColor else onSurfaceColor.copy(alpha = 0.7f),
-            modifier = Modifier.size(20.dp),
-        )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier =
+                Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .border(
+                        width = 1.dp,
+                        color = if (isSubscribed) primaryColor.copy(alpha = 0.55f) else outlineColor.copy(alpha = 0.28f),
+                        shape = CircleShape,
+                    )
+                    .background(
+                        color = if (isSubscribed) primaryColor.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.04f),
+                        shape = CircleShape,
+                    ),
+        ) {
+            Icon(
+                painter = painterResource(if (isSubscribed) R.drawable.subscribed else R.drawable.subscribe),
+                contentDescription = contentDescription,
+                tint = if (isSubscribed) primaryColor else onSurfaceColor.copy(alpha = 0.78f),
+                modifier = Modifier.size(20.dp),
+            )
+        }
     }
 }
 
@@ -1212,33 +1311,51 @@ private fun AddToPlaylistButton(
     onClick: () -> Unit,
     outlineColor: Color,
     onSurfaceColor: Color,
-)
-
-{
+) {
     val contentDescription = stringResource(R.string.add_to_playlist_desc)
+    val interactionSource = remember { MutableInteractionSource() }
 
     Box(
         contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .size(40.dp)
-            .clip(CircleShape)
-            .border(
-                width = 1.dp,
-                color = outlineColor.copy(alpha = 0.3f),
-                shape = CircleShape,
-            )
-            .background(
-                color = Color.Transparent,
-                shape = CircleShape,
-            )
-            .clickable { onClick() },
+        modifier =
+            Modifier
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .pressScaleEffect(
+                    targetScale = 0.90f,
+                    interactionSource = interactionSource,
+                )
+                .clip(CircleShape)
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
+                    role = Role.Button,
+                    onClick = onClick,
+                ),
     ) {
-        Icon(
-            painter = painterResource(R.drawable.add),
-            contentDescription = contentDescription,
-            tint = onSurfaceColor.copy(alpha = 0.7f),
-            modifier = Modifier.size(20.dp),
-        )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier =
+                Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .border(
+                        width = 1.dp,
+                        color = outlineColor.copy(alpha = 0.28f),
+                        shape = CircleShape,
+                    )
+                    .background(
+                        color = Color.White.copy(alpha = 0.04f),
+                        shape = CircleShape,
+                    ),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.add),
+                contentDescription = contentDescription,
+                tint = onSurfaceColor.copy(alpha = 0.78f),
+                modifier = Modifier.size(20.dp),
+            )
+        }
     }
 }
 
@@ -1255,29 +1372,48 @@ private fun FavoriteButton(
     // For episodes, show saved state (inLibrary); for songs, show liked state
     val isEpisode = librarySong?.song?.isEpisode == true
     val isLiked = if (isEpisode) librarySong?.song?.inLibrary != null else librarySong?.song?.liked == true
+    val interactionSource = remember { MutableInteractionSource() }
+    val contentDescription = stringResource(if (isLiked) R.string.action_remove_like else R.string.action_like)
 
     Box(
         contentAlignment = Alignment.Center,
         modifier =
             Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .border(
-                    width = 1.dp,
-                    color = if (isLiked) errorColor.copy(alpha = 0.5f) else outlineColor.copy(alpha = 0.3f),
-                    shape = CircleShape,
-                ).background(
-                    color = if (isLiked) errorColor.copy(alpha = 0.1f) else Color.Transparent,
-                    shape = CircleShape,
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .pressScaleEffect(
+                    targetScale = 0.90f,
+                    interactionSource = interactionSource,
                 )
+                .clip(CircleShape)
                 .pointerHoverIcon(PointerIcon.Hand)
-                .clickable { playerConnection.service.toggleLike() },
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
+                    role = Role.Button,
+                ) { playerConnection.service.toggleLike() },
     ) {
-        Icon(
-            painter = painterResource(if (isLiked) R.drawable.favorite else R.drawable.favorite_border),
-            contentDescription = null,
-            tint = if (isLiked) errorColor else onSurfaceColor.copy(alpha = 0.7f),
-            modifier = Modifier.size(20.dp),
-        )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier =
+                Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .border(
+                        width = 1.dp,
+                        color = if (isLiked) errorColor.copy(alpha = 0.55f) else outlineColor.copy(alpha = 0.28f),
+                        shape = CircleShape,
+                    )
+                    .background(
+                        color = if (isLiked) errorColor.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.04f),
+                        shape = CircleShape,
+                    ),
+        ) {
+            Icon(
+                painter = painterResource(if (isLiked) R.drawable.favorite else R.drawable.favorite_border),
+                contentDescription = contentDescription,
+                tint = if (isLiked) errorColor else onSurfaceColor.copy(alpha = 0.78f),
+                modifier = Modifier.size(20.dp),
+            )
+        }
     }
 }

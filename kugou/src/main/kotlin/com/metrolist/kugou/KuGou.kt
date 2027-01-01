@@ -55,8 +55,9 @@ object KuGou {
         runCatching {
             val keyword = generateKeyword(title, artist, album)
             getLyricsCandidate(keyword, duration)?.let { candidate ->
-                Base64.Default.decode(downloadLyrics(candidate.id, candidate.accesskey).content).decodeToString()
-                    .normalize()
+                val decoded = decodeLyricsContent(downloadLyrics(candidate.id, candidate.accesskey).content)
+                    ?: throw IllegalStateException("Invalid base64 lyrics content")
+                decoded.normalize()
             } ?: throw IllegalStateException("No lyrics candidate")
         }
 
@@ -67,15 +68,26 @@ object KuGou {
         searchSongs(keyword).data.info.forEach {
             if (duration == -1 || abs(it.duration - duration) <= DURATION_TOLERANCE) {
                 searchLyricsByHash(it.hash).candidates.firstOrNull()?.let { candidate ->
-                    Base64.Default.decode(downloadLyrics(candidate.id, candidate.accesskey).content).decodeToString()
-                        .normalize().let(callback)
+                    decodeLyricsContent(downloadLyrics(candidate.id, candidate.accesskey).content)
+                        ?.normalize()
+                        ?.takeIf { text -> text.isNotBlank() }
+                        ?.let(callback)
                 }
             }
         }
         searchLyricsByKeyword(keyword, duration).candidates.forEach { candidate ->
-            Base64.Default.decode(downloadLyrics(candidate.id, candidate.accesskey).content).decodeToString()
-                .normalize().let(callback)
+            decodeLyricsContent(downloadLyrics(candidate.id, candidate.accesskey).content)
+                ?.normalize()
+                ?.takeIf { text -> text.isNotBlank() }
+                ?.let(callback)
         }
+    }
+
+    internal fun decodeLyricsContent(content: String): String? {
+        if (content.isBlank()) return null
+        return runCatching {
+            Base64.Default.decode(content).decodeToString()
+        }.getOrNull()
     }
 
     suspend fun getLyricsCandidate(
@@ -165,29 +177,34 @@ object KuGou {
     fun generateKeyword(title: String, artist: String, album: String? = null) =
         Keyword(normalizeTitle(title), normalizeArtist(artist), album)
 
-    private fun String.normalize(): String =
-        lines().filter { line -> line.matches(ACCEPTED_REGEX) }
+    private fun String.normalize(): String = normalizeLyrics(this)
+
+    internal fun normalizeLyrics(rawLyrics: String): String =
+        rawLyrics.lines().filter { line -> line.matches(ACCEPTED_REGEX) }
             .let { lines ->
+                if (lines.isEmpty()) return@let ""
+
                 // Remove useless information such as singer, writer, composer, guitar, etc.
+                val headSearchEnd = min(HEAD_CUT_LIMIT, lines.lastIndex / 2)
                 var headCutLine = 0
-                for (i in min(HEAD_CUT_LIMIT, lines.lastIndex) downTo 0) {
+                for (i in headSearchEnd downTo 0) {
                     if (lines[i].matches(BANNED_REGEX)) {
                         headCutLine = i + 1
                         break
                     }
                 }
                 val filteredLines = lines.drop(headCutLine)
+                if (filteredLines.isEmpty()) return@let ""
 
                 var tailCutLine = 0
-                for (i in min(lines.size - HEAD_CUT_LIMIT, lines.lastIndex) downTo 0) {
-                    if (lines[lines.lastIndex - i].matches(BANNED_REGEX)) {
-                        tailCutLine = i + 1
+                for (i in filteredLines.lastIndex downTo 0) {
+                    if (filteredLines[i].matches(BANNED_REGEX)) {
+                        tailCutLine++
+                    } else {
                         break
                     }
                 }
-                val finalLines = filteredLines.dropLast(tailCutLine)
-
-                return@let finalLines.joinToString("\n")
+                filteredLines.dropLast(tailCutLine).joinToString("\n")
             }
 
     @Suppress("RegExpRedundantEscape")

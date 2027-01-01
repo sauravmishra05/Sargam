@@ -81,45 +81,59 @@ fun WrappedTop5SongsScreen(topSongs: List<SongWithStats>, isVisible: Boolean) {
             Spacer(modifier = Modifier.height(32.dp))
 
             Column {
-                topSongs.forEachIndexed { index, song ->
+                if (topSongs.isEmpty()) {
                     AnimatedVisibility(
                         visible = visible,
-                        enter = fadeIn(animationSpec = tween(600, delayMillis = 400 + (index * 200))) + slideInVertically(animationSpec = tween(600, delayMillis = 400 + (index * 200)))
+                        enter = fadeIn(animationSpec = tween(600, delayMillis = 400))
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Text(
+                            text = stringResource(id = R.string.wrapped_no_data),
+                            color = Color.White.copy(alpha = 0.7f),
+                            fontSize = 18.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                } else {
+                    topSongs.forEachIndexed { index, song ->
+                        AnimatedVisibility(
+                            visible = visible,
+                            enter = fadeIn(animationSpec = tween(600, delayMillis = 400 + (index * 200))) + slideInVertically(animationSpec = tween(600, delayMillis = 400 + (index * 200)))
                         ) {
-                            Text(
-                                text = "${index + 1}",
-                                fontFamily = bbh_bartle,
-                                fontSize = 36.sp,
-                                color = Color.White.copy(alpha = 0.8f),
-                                modifier = Modifier.width(40.dp)
-                            )
-                            Spacer(modifier = Modifier.width(16.dp))
-                            AsyncImage(
-                                model = song.thumbnailUrl,
-                                contentDescription = "Album art",
+                            Row(
                                 modifier = Modifier
-                                    .size(64.dp)
-                                    .clip(RoundedCornerShape(3.dp)),
-                                contentScale = ContentScale.Crop
-                            )
-                            Spacer(modifier = Modifier.width(16.dp))
-                            Column {
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Text(
-                                    text = song.title,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 16.sp
+                                    text = "${index + 1}",
+                                    fontFamily = bbh_bartle,
+                                    fontSize = 36.sp,
+                                    color = Color.White.copy(alpha = 0.8f),
+                                    modifier = Modifier.width(40.dp)
                                 )
-                                Text(
-                                    text = song.artists.joinToString(" ${stringResource(R.string.and)} ") { it.name }.ifBlank { song.artistName.orEmpty() },
-                                    color = Color.White.copy(alpha = 0.7f),
-                                    fontSize = 14.sp
+                                Spacer(modifier = Modifier.width(16.dp))
+                                AsyncImage(
+                                    model = song.thumbnailUrl,
+                                    contentDescription = "Album art",
+                                    modifier = Modifier
+                                        .size(64.dp)
+                                        .clip(RoundedCornerShape(3.dp)),
+                                    contentScale = ContentScale.Crop
                                 )
+                                Spacer(modifier = Modifier.width(16.dp))
+                                Column {
+                                    Text(
+                                        text = song.title,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 16.sp
+                                    )
+                                    Text(
+                                        text = song.artists.joinToString(" ${stringResource(R.string.and)} ") { it.name }.ifBlank { song.artistName.orEmpty() },
+                                        color = Color.White.copy(alpha = 0.7f),
+                                        fontSize = 14.sp
+                                    )
+                                }
                             }
                         }
                     }

@@ -6,16 +6,11 @@
 package com.metrolist.music.ui.screens.settings.integrations
 
 import android.widget.Toast
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -31,7 +26,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -41,16 +35,16 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import com.metrolist.music.ui.component.SargamTopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,7 +62,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import com.metrolist.music.BuildConfig
 import com.metrolist.music.LocalPlayerAwareWindowInsets
 import com.metrolist.music.R
 import com.metrolist.music.constants.ListenTogetherAutoApprovalKey
@@ -76,6 +72,8 @@ import com.metrolist.music.constants.ListenTogetherAutoApproveSuggestionsKey
 import com.metrolist.music.constants.ListenTogetherServerUrlKey
 import com.metrolist.music.constants.ListenTogetherSyncVolumeKey
 import com.metrolist.music.constants.ListenTogetherUsernameKey
+import com.metrolist.music.listentogether.ConnectionState
+import com.metrolist.music.listentogether.EndpointValidation
 import com.metrolist.music.listentogether.ListenTogetherEvent
 import com.metrolist.music.listentogether.ListenTogetherServer
 import com.metrolist.music.listentogether.ListenTogetherServers
@@ -100,6 +98,7 @@ fun ListenTogetherSettings(
     val context = LocalContext.current
     val cannotEditUsernameInRoomStr = stringResource(R.string.listen_together_cannot_edit_username_in_room)
 
+    val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
     val roomState by viewModel.roomState.collectAsStateWithLifecycle()
     val role by viewModel.role.collectAsStateWithLifecycle()
     val logs by viewModel.logs.collectAsStateWithLifecycle()
@@ -117,16 +116,14 @@ fun ListenTogetherSettings(
     var showLogsDialog by rememberSaveable { mutableStateOf(false) }
     var showBlockedUsersDialog by rememberSaveable { mutableStateOf(false) }
 
+    val joinedToastStr = stringResource(R.string.listen_together_join_approved_toast)
+
     // Handle events
     LaunchedEffect(Unit) {
         viewModel.events.collectLatest { event ->
             when (event) {
-                is ListenTogetherEvent.RoomCreated -> {
-                    // Room created toast is shown globally by the client
-                }
-
                 is ListenTogetherEvent.JoinApproved -> {
-                    Toast.makeText(context, "Joined room: ${event.roomCode}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, joinedToastStr, Toast.LENGTH_SHORT).show()
                 }
 
                 is ListenTogetherEvent.JoinRejected -> {
@@ -138,7 +135,15 @@ fun ListenTogetherSettings(
                 }
 
                 is ListenTogetherEvent.Kicked -> {
-                    Toast.makeText(context, "Kicked: ${event.reason}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Removed: ${event.reason}", Toast.LENGTH_SHORT).show()
+                }
+
+                is ListenTogetherEvent.SessionExpired -> {
+                    Toast.makeText(context, event.reason, Toast.LENGTH_SHORT).show()
+                }
+
+                is ListenTogetherEvent.RoomClosed -> {
+                    Toast.makeText(context, event.reason, Toast.LENGTH_SHORT).show()
                 }
 
                 is ListenTogetherEvent.ConnectionError -> {
@@ -149,7 +154,7 @@ fun ListenTogetherSettings(
                     Toast.makeText(context, "Error: ${event.message}", Toast.LENGTH_SHORT).show()
                 }
 
-                else -> {}
+                else -> Unit
             }
         }
     }
@@ -161,10 +166,17 @@ fun ListenTogetherSettings(
             currentUrl = serverUrl,
             onSelect = { server ->
                 serverUrl = server.url
+                viewModel.refreshServerConfiguration()
                 showServerUrlDialog = false
             },
             onUseCustom = { customUrl ->
                 serverUrl = customUrl
+                viewModel.refreshServerConfiguration()
+                showServerUrlDialog = false
+            },
+            onClear = {
+                serverUrl = ""
+                viewModel.refreshServerConfiguration()
                 showServerUrlDialog = false
             },
             onDismiss = { showServerUrlDialog = false },
@@ -241,8 +253,9 @@ fun ListenTogetherSettings(
             ),
         )
 
-        // Settings section using IntegrationCard
         val selectedServer = remember(serverUrl) { ListenTogetherServers.findByUrl(serverUrl) }
+        val notConfiguredLabel = stringResource(R.string.listen_together_not_configured_short)
+        val configuredViaFirebaseLabel = stringResource(R.string.listen_together_configured_via_firebase)
 
         Column(modifier = Modifier.padding(horizontal = 16.dp)) {
             IntegrationCard(
@@ -273,9 +286,13 @@ fun ListenTogetherSettings(
                             title = { Text(stringResource(R.string.listen_together_server_url)) },
                             description = {
                                 Text(
-                                    selectedServer?.let { server ->
-                                        "${server.name} - ${server.location}"
-                                    } ?: serverUrl,
+                                    when {
+                                        (serverUrl.isBlank() || ListenTogetherServers.isLegacyUnavailableDefault(serverUrl)) &&
+                                            connectionState != ConnectionState.NOT_CONFIGURED -> configuredViaFirebaseLabel
+                                        serverUrl.isBlank() || ListenTogetherServers.isLegacyUnavailableDefault(serverUrl) -> notConfiguredLabel
+                                        selectedServer != null -> "${selectedServer.name} - ${selectedServer.location}"
+                                        else -> serverUrl
+                                    },
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -312,7 +329,6 @@ fun ListenTogetherSettings(
                                 Switch(
                                     checked = autoApprovalJoins,
                                     onCheckedChange = { autoApprovalJoins = it },
-                                    // Only disable for guests in a room (hosts can always change)
                                     enabled = roomState == null || role != RoomRole.GUEST,
                                     thumbContent = {
                                         Icon(
@@ -326,7 +342,6 @@ fun ListenTogetherSettings(
                                     },
                                 )
                             },
-                            // Allow clicking to see disabled state, but only change if enabled
                             onClick = { if (roomState == null || role != RoomRole.GUEST) autoApprovalJoins = !autoApprovalJoins },
                         ),
                         IntegrationCardItem(
@@ -339,7 +354,6 @@ fun ListenTogetherSettings(
                                 Switch(
                                     checked = autoApproveSuggestions,
                                     onCheckedChange = { autoApproveSuggestions = it },
-                                    // Only disable for guests in a room (hosts can always change)
                                     enabled = roomState == null || role != RoomRole.GUEST,
                                     thumbContent = {
                                         Icon(
@@ -353,7 +367,6 @@ fun ListenTogetherSettings(
                                     },
                                 )
                             },
-                            // Allow clicking to see disabled state, but only change if enabled
                             onClick = { if (roomState == null || role != RoomRole.GUEST) autoApproveSuggestions = !autoApproveSuggestions },
                         ),
                         IntegrationCardItem(
@@ -395,19 +408,10 @@ fun ListenTogetherSettings(
         Spacer(modifier = Modifier.height(16.dp))
     }
 
-    TopAppBar(
-        title = { Text(stringResource(R.string.listen_together)) },
-        navigationIcon = {
-            IconButton(
-                onClick = navController::navigateUp,
-                onLongClick = navController::backToMain,
-            ) {
-                Icon(
-                    painterResource(R.drawable.arrow_back),
-                    contentDescription = null,
-                )
-            }
-        },
+    SargamTopAppBar(
+        title = stringResource(R.string.listen_together),
+        onNavigateUp = navController::navigateUp,
+        onNavigateUpLongClick = navController::backToMain,
     )
 }
 
@@ -494,14 +498,20 @@ fun LogsDialog(
 }
 
 @Composable
-private fun ServerChooserDialog(
+fun ServerChooserDialog(
     servers: List<ListenTogetherServer>,
     currentUrl: String,
     onSelect: (ListenTogetherServer) -> Unit,
     onUseCustom: (String) -> Unit,
+    onClear: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
-    var customUrl by rememberSaveable(currentUrl) { mutableStateOf(currentUrl) }
+    var customUrl by rememberSaveable(currentUrl) {
+        mutableStateOf(
+            if (ListenTogetherServers.isLegacyUnavailableDefault(currentUrl)) "" else currentUrl,
+        )
+    }
+    var validationError by rememberSaveable(currentUrl) { mutableStateOf<String?>(null) }
     val trimmedCustomUrl = customUrl.trim()
 
     DefaultDialog(
@@ -509,6 +519,11 @@ private fun ServerChooserDialog(
         icon = { Icon(painterResource(R.drawable.cloud), contentDescription = null) },
         title = { Text(stringResource(R.string.listen_together_choose_server)) },
         buttons = {
+            if (currentUrl.isNotBlank()) {
+                TextButton(onClick = onClear) {
+                    Text(stringResource(R.string.listen_together_clear_server))
+                }
+            }
             TextButton(onClick = onDismiss) {
                 Text(stringResource(android.R.string.cancel))
             }
@@ -521,62 +536,76 @@ private fun ServerChooserDialog(
                     .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            servers.forEach { server ->
-                val isSelected = server.url == currentUrl
-                Card(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable { onSelect(server) },
-                    shape = RoundedCornerShape(16.dp),
-                    colors =
-                        CardDefaults.cardColors(
-                            containerColor =
-                                if (isSelected) {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                },
-                        ),
+            if (servers.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(
+                    Text(
+                        text = stringResource(R.string.listen_together_no_default_server_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            } else {
+                servers.forEach { server ->
+                    val isSelected = server.url == currentUrl
+                    Card(
                         modifier =
                             Modifier
                                 .fillMaxWidth()
-                                .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                                .clickable { onSelect(server) },
+                        shape = RoundedCornerShape(16.dp),
+                        colors =
+                            CardDefaults.cardColors(
+                                containerColor =
+                                    if (isSelected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    },
+                            ),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = server.name,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = "${server.location} - ${server.operator}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = server.url,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (isSelected) {
-                            Icon(
-                                painter = painterResource(R.drawable.done),
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
+                        Row(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = server.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "${server.location} - ${server.operator}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = server.url,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (isSelected) {
+                                Icon(
+                                    painter = painterResource(R.drawable.done),
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
                         }
                     }
                 }
+                HorizontalDivider()
             }
-
-            HorizontalDivider()
 
             Text(
                 text = stringResource(R.string.listen_together_custom_server),
@@ -585,21 +614,62 @@ private fun ServerChooserDialog(
             )
             OutlinedTextField(
                 value = customUrl,
-                onValueChange = { customUrl = it },
+                onValueChange = {
+                    customUrl = it
+                    validationError = null
+                },
                 label = { Text(stringResource(R.string.listen_together_server_url)) },
+                placeholder = { Text(stringResource(R.string.listen_together_server_url_hint)) },
+                isError = validationError != null,
+                supportingText =
+                    validationError?.let { err ->
+                        { Text(text = err, color = MaterialTheme.colorScheme.error) }
+                    },
                 leadingIcon = {
                     Icon(painterResource(R.drawable.link), contentDescription = null)
                 },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Button(
-                onClick = { onUseCustom(trimmedCustomUrl) },
-                enabled = trimmedCustomUrl.isNotBlank(),
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(stringResource(R.string.listen_together_use_custom_server))
+                if (trimmedCustomUrl.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = {
+                            customUrl = ""
+                            validationError = null
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text(stringResource(R.string.clear))
+                    }
+                }
+                Button(
+                    onClick = {
+                        when (val validation = ListenTogetherServers.validateEndpoint(trimmedCustomUrl, BuildConfig.DEBUG)) {
+                            is EndpointValidation.Valid -> {
+                                validationError = null
+                                onUseCustom(validation.normalizedUrl)
+                            }
+
+                            is EndpointValidation.Invalid -> {
+                                validationError = validation.reason
+                            }
+
+                            is EndpointValidation.NotConfigured -> {
+                                validationError = null
+                                onClear()
+                            }
+                        }
+                    },
+                    enabled = trimmedCustomUrl.isNotBlank(),
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text(stringResource(R.string.listen_together_use_custom_server))
+                }
             }
         }
     }
@@ -607,8 +677,6 @@ private fun ServerChooserDialog(
 
 @Composable
 fun LogEntryItem(log: LogEntry) {
-    val context = LocalContext.current
-
     Column(
         modifier =
             Modifier

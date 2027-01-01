@@ -22,6 +22,14 @@ val PureBlackKey = booleanPreferencesKey("pureBlack")
 val PureBlackMiniPlayerKey = booleanPreferencesKey("pureBlackMiniPlayer")
 val MiniPlayerOutlineKey = booleanPreferencesKey("miniPlayerOutline")
 val MiniPlayerBackgroundStyleKey = stringPreferencesKey("miniPlayerBackgroundStyle")
+val MiniPlayerHapticsKey = booleanPreferencesKey("miniPlayerHaptics")
+val MiniPlayerSwipeActionKey = stringPreferencesKey("miniPlayerSwipeAction")
+
+enum class MiniPlayerSwipeAction {
+    TRACK,
+    LIKE,
+    OFF,
+}
 
 enum class MiniPlayerBackgroundStyle {
     DEFAULT,
@@ -271,6 +279,7 @@ val SimpMusicMigrationDoneKey = booleanPreferencesKey("simpMusicMigrationDone")
 val QueueEditLockKey = booleanPreferencesKey("queueEditLock")
 val ShowWrappedCardKey = booleanPreferencesKey("show_wrapped_card")
 val WrappedSeenKey = booleanPreferencesKey("wrapped_seen")
+val WrappedSeenYearKey = intPreferencesKey("wrapped_seen_year")
 val LastSeenVersionKey = stringPreferencesKey("lastSeenVersion")
 val RandomizeHomeOrderKey = booleanPreferencesKey("randomizeHomeOrder")
 
@@ -585,6 +594,14 @@ val EnableCarDriveModeKey = booleanPreferencesKey("enableCarDriveMode")
 val AccountEmailKey = stringPreferencesKey("accountEmail")
 val AccountChannelHandleKey = stringPreferencesKey("accountChannelHandle")
 val UseLoginForBrowse = booleanPreferencesKey("useLoginForBrowse")
+
+// Sargam Firebase Authentication encrypted session keys (stored in dedicated encrypted DataStore)
+val FirebaseAuthIdTokenKey = stringPreferencesKey("firebaseAuthIdToken")
+val FirebaseAuthRefreshTokenKey = stringPreferencesKey("firebaseAuthRefreshToken")
+val FirebaseAuthTokenExpiryKey = stringPreferencesKey("firebaseAuthTokenExpiry")
+val FirebaseAuthUidKey = stringPreferencesKey("firebaseAuthUid")
+val FirebaseAuthEmailKey = stringPreferencesKey("firebaseAuthEmail")
+val FirebaseAuthProviderIdsKey = stringPreferencesKey("firebaseAuthProviderIds")
 
 val LanguageCodeToName =
     mapOf(

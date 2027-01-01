@@ -85,6 +85,9 @@ fun MixPlaylistsDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = SargamGlassSheetDefaults.containerColor(),
+        shape = RoundedCornerShape(28.dp),
+        tonalElevation = 0.dp,
         icon = {
             Icon(
                 painter = painterResource(R.drawable.queue_music),

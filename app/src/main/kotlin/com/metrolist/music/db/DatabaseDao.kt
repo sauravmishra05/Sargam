@@ -57,9 +57,7 @@ import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.ui.utils.resize
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.runBlocking
 import java.text.Collator
 import java.time.LocalDateTime
 import java.time.ZoneOffset
@@ -391,22 +389,22 @@ interface DatabaseDao {
                (SELECT COUNT(1)
                 FROM event
                 WHERE songId = s.id
-                  AND timestamp > :fromTimeStamp AND timestamp <= :toTimeStamp) AS songCountListened,
+                  AND timestamp >= :fromTimeStamp AND timestamp <= :toTimeStamp) AS songCountListened,
                (SELECT SUM(event.playTime)
                 FROM event
                 WHERE songId = s.id
-                  AND timestamp > :fromTimeStamp AND timestamp <= :toTimeStamp) AS timeListened
+                  AND timestamp >= :fromTimeStamp AND timestamp <= :toTimeStamp) AS timeListened
         FROM song s
         LEFT JOIN song_artist_map sam ON s.id = sam.songId
         JOIN (SELECT songId
               FROM event
-              WHERE timestamp > :fromTimeStamp
+              WHERE timestamp >= :fromTimeStamp
                 AND timestamp <= :toTimeStamp
               GROUP BY songId
               ORDER BY SUM(playTime) DESC
               LIMIT :limit OFFSET :offset) AS top_songs ON s.id = top_songs.songId
         GROUP BY s.id
-        ORDER BY timeListened DESC
+        ORDER BY timeListened DESC, s.id ASC
         """,
     )
     fun mostPlayedSongsStats(
@@ -484,20 +482,21 @@ interface DatabaseDao {
                (SELECT COUNT(1)
                 FROM event
                 WHERE songId = song.id
-                  AND timestamp > :fromTimeStamp AND timestamp <= :toTimeStamp) AS songCountListened,
+                  AND timestamp >= :fromTimeStamp AND timestamp <= :toTimeStamp) AS songCountListened,
                (SELECT SUM(event.playTime)
                 FROM event
                 WHERE songId = song.id
-                  AND timestamp > :fromTimeStamp AND timestamp <= :toTimeStamp) AS timeListened
+                  AND timestamp >= :fromTimeStamp AND timestamp <= :toTimeStamp) AS timeListened
         FROM song
         JOIN (SELECT songId
                      FROM event
-                     WHERE timestamp > :fromTimeStamp
+                     WHERE timestamp >= :fromTimeStamp
                      AND timestamp <= :toTimeStamp
                      GROUP BY songId
                      ORDER BY SUM(playTime) DESC
                      LIMIT :limit OFFSET :offset)
         ON song.id = songId
+        ORDER BY timeListened DESC, song.id ASC
     """,
     )
     fun mostPlayedSongs(
@@ -516,18 +515,18 @@ interface DatabaseDao {
                 FROM song_artist_map
                          JOIN event ON song_artist_map.songId = event.songId
                 WHERE artistId = artist.id
-                  AND timestamp > :fromTimeStamp AND timestamp <= :toTimeStamp) AS songCount,
+                  AND timestamp >= :fromTimeStamp AND timestamp <= :toTimeStamp) AS songCount,
                (SELECT SUM(event.playTime)
                 FROM song_artist_map
                          JOIN event ON song_artist_map.songId = event.songId
                 WHERE artistId = artist.id
-                  AND timestamp > :fromTimeStamp AND timestamp <= :toTimeStamp) AS timeListened
+                  AND timestamp >= :fromTimeStamp AND timestamp <= :toTimeStamp) AS timeListened
         FROM artist
                  JOIN(SELECT artistId, SUM(songTotalPlayTime) AS totalPlayTime
                       FROM song_artist_map
                                JOIN (SELECT songId, SUM(playTime) AS songTotalPlayTime
                                      FROM event
-                                     WHERE timestamp > :fromTimeStamp
+                                     WHERE timestamp >= :fromTimeStamp
                                      AND timestamp <= :toTimeStamp
                                      GROUP BY songId) AS e
                                     ON song_artist_map.songId = e.songId
@@ -536,6 +535,7 @@ interface DatabaseDao {
                       LIMIT :limit
                       OFFSET :offset)
                      ON artist.id = artistId
+        ORDER BY timeListened DESC, artist.id ASC
     """,
     )
     fun mostPlayedArtists(
@@ -555,13 +555,13 @@ interface DatabaseDao {
             FROM song_album_map
                      JOIN event e ON song_album_map.songId = e.songId
             WHERE albumId = album.id
-              AND e.timestamp > :fromTimeStamp
+              AND e.timestamp >= :fromTimeStamp
               AND e.timestamp <= :toTimeStamp) AS songCountListened,
            (SELECT SUM(e.playTime)
             FROM song_album_map
                      JOIN event e ON song_album_map.songId = e.songId
             WHERE albumId = album.id
-              AND e.timestamp > :fromTimeStamp
+              AND e.timestamp >= :fromTimeStamp
               AND e.timestamp <= :toTimeStamp) AS timeListened
     FROM album
     JOIN song_album_map ON album.id = song_album_map.albumId
@@ -569,13 +569,13 @@ interface DatabaseDao {
         SELECT sam.albumId
         FROM event
                  JOIN song_album_map sam ON event.songId = sam.songId
-        WHERE event.timestamp > :fromTimeStamp
+        WHERE event.timestamp >= :fromTimeStamp
           AND event.timestamp <= :toTimeStamp
         GROUP BY sam.albumId
         HAVING sam.albumId IS NOT NULL
     )
     GROUP BY album.id
-    ORDER BY timeListened DESC
+    ORDER BY timeListened DESC, album.id ASC
     LIMIT :limit OFFSET :offset
     """
     )
@@ -1245,6 +1245,20 @@ interface DatabaseDao {
     fun downloadedSongsByCreateDateAsc(): Flow<List<Song>>
 
     @Transaction
+    @Query("SELECT * FROM song WHERE isDownloaded = 1 AND (isEpisode = 0 OR isEpisode IS NULL) ORDER BY dateDownload DESC")
+    fun downloadedSongsBlocking(): List<Song>
+
+    @Transaction
+    @Query("SELECT * FROM event ORDER BY timestamp DESC LIMIT :limit")
+    fun recentEventsBlocking(limit: Int = 250): List<EventWithSong>
+
+    @Query("SELECT * FROM playCount")
+    fun allPlayCountsFlow(): Flow<List<PlayCountEntity>>
+
+    @Query("SELECT * FROM playCount")
+    fun allPlayCountsBlocking(): List<PlayCountEntity>
+
+    @Transaction
     @Query("SELECT * FROM song WHERE isDownloaded = 1 AND (isEpisode = 0 OR isEpisode IS NULL) ORDER BY title")
     fun downloadedSongsByNameAsc(): Flow<List<Song>>
 
@@ -1562,15 +1576,16 @@ interface DatabaseDao {
     @Query("UPDATE playCount SET count = count + 1 WHERE song = :songId AND year = :year AND month = :month")
     fun incrementPlayCount(songId: String, year: Int, month: Int)
 
+    @Query("SELECT count FROM playCount WHERE song = :songId AND year = :year AND month = :month LIMIT 1")
+    fun getPlayCountByMonthSnapshot(songId: String, year: Int, month: Int): Int?
+
     /**
      * Increment by one the play count with today's year and month.
      */
+    @Transaction
     fun incrementPlayCount(songId: String) {
         val time = LocalDateTime.now().atOffset(ZoneOffset.UTC)
-        var oldCount: Int
-        runBlocking {
-            oldCount = getPlayCountByMonth(songId, time.year, time.monthValue).first()
-        }
+        val oldCount = getPlayCountByMonthSnapshot(songId, time.year, time.monthValue) ?: 0
 
         // add new
         if (oldCount <= 0) {
@@ -1915,6 +1930,9 @@ interface DatabaseDao {
 
     @Upsert
     fun upsert(song: SongEntity)
+
+    @Upsert
+    fun upsert(playCountEntity: PlayCountEntity)
 
     @Delete
     fun delete(song: SongEntity)

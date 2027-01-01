@@ -76,11 +76,17 @@ class CastConnectionHandler(
     
     private val _castVolume = MutableStateFlow(1.0f)
     val castVolume: StateFlow<Float> = _castVolume.asStateFlow()
-    
+
+    private val _connectionError = MutableStateFlow<String?>(null)
+    val connectionError: StateFlow<String?> = _connectionError.asStateFlow()
+
     private var positionUpdateJob: Job? = null
+    private var loadMediaJob: Job? = null
+    private var connectTimeoutJob: Job? = null
     private var currentMediaId: String? = null
     private var lastCastItemId: Int = -1
     private var isReloadingQueue: Boolean = false
+    private var sessionListenerRegistered: Boolean = false
     
     // Flag to prevent reverse sync when Cast triggers local player update
     var isSyncingFromCast: Boolean = false
@@ -112,7 +118,11 @@ class CastConnectionHandler(
         }
         
         override fun onMediaError(error: com.google.android.gms.cast.MediaError) {
-            Timber.e("Cast media error: ${error.reason}")
+            Timber.e("Cast media error: detailedErrorCode=${error.detailedErrorCode}, reason=${error.reason}")
+            _castIsBuffering.value = false
+            _castIsPlaying.value = false
+            _connectionError.value = error.reason?.takeIf { it.isNotBlank() }
+                ?: "Unable to play this track on the Cast device."
         }
         
         override fun onQueueStatusUpdated() {
@@ -243,7 +253,9 @@ class CastConnectionHandler(
                     if (itemsToAdd.isNotEmpty()) {
                         Timber.d("Appending ${itemsToAdd.size} items to Cast queue")
                         withContext(Dispatchers.Main) {
-                            client.queueAppendItem(itemsToAdd.first(), null)
+                            for (item in itemsToAdd) {
+                                client.queueAppendItem(item, null)
+                            }
                         }
                     }
                 }
@@ -343,15 +355,19 @@ class CastConnectionHandler(
     private val sessionManagerListener = object : SessionManagerListener<CastSession> {
         override fun onSessionStarting(session: CastSession) {
             Timber.d("Cast session starting")
+            _connectionError.value = null
             _isConnecting.value = true
         }
         
         override fun onSessionStarted(session: CastSession, sessionId: String) {
             Timber.d("Cast session started: $sessionId")
+            cancelConnectTimeout()
+            _connectionError.value = null
             _isCasting.value = true
             _isConnecting.value = false
             _castDeviceName.value = session.castDevice?.friendlyName
             castSession = session
+            remoteMediaClient?.unregisterCallback(remoteMediaClientCallback)
             remoteMediaClient = session.remoteMediaClient
             remoteMediaClient?.registerCallback(remoteMediaClientCallback)
             
@@ -367,8 +383,14 @@ class CastConnectionHandler(
         
         override fun onSessionStartFailed(session: CastSession, error: Int) {
             Timber.e("Cast session start failed: $error")
+            cancelConnectTimeout()
             _isCasting.value = false
             _isConnecting.value = false
+            _castIsBuffering.value = false
+            _castIsPlaying.value = false
+            _castDeviceName.value = null
+            _connectionError.value = resolveCastErrorMessage(error)
+            castSession = null
         }
         
         override fun onSessionEnding(session: CastSession) {
@@ -384,8 +406,16 @@ class CastConnectionHandler(
         
         override fun onSessionEnded(session: CastSession, error: Int) {
             Timber.d("Cast session ended: error=$error")
+            cancelConnectTimeout()
+            loadMediaJob?.cancel()
+            loadMediaJob = null
+            isReloadingQueue = false
+            currentMediaId = null
+            lastCastItemId = -1
             _isCasting.value = false
             _isConnecting.value = false
+            _castIsPlaying.value = false
+            _castIsBuffering.value = false
             _castDeviceName.value = null
             castSession = null
             
@@ -399,14 +429,20 @@ class CastConnectionHandler(
         }
         
         override fun onSessionResuming(session: CastSession, sessionId: String) {
+            _connectionError.value = null
             _isConnecting.value = true
         }
         
         override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {
+            cancelConnectTimeout()
+            _connectionError.value = null
             _isCasting.value = true
             _isConnecting.value = false
             _castDeviceName.value = session.castDevice?.friendlyName
-            
+            castSession = session
+            _castVolume.value = session.volume.toFloat()
+
+            remoteMediaClient?.unregisterCallback(remoteMediaClientCallback)
             remoteMediaClient = session.remoteMediaClient
             remoteMediaClient?.registerCallback(remoteMediaClientCallback)
             
@@ -414,10 +450,26 @@ class CastConnectionHandler(
         }
         
         override fun onSessionResumeFailed(session: CastSession, error: Int) {
+            Timber.e("Cast session resume failed: $error")
+            cancelConnectTimeout()
             _isConnecting.value = false
+            _isCasting.value = false
+            _castIsBuffering.value = false
+            _castIsPlaying.value = false
+            _castDeviceName.value = null
+            _connectionError.value = resolveCastErrorMessage(error)
+            castSession = null
+            remoteMediaClient?.unregisterCallback(remoteMediaClientCallback)
+            remoteMediaClient = null
+            stopPositionUpdates()
         }
         
-        override fun onSessionSuspended(session: CastSession, reason: Int) {}
+        override fun onSessionSuspended(session: CastSession, reason: Int) {
+            Timber.w("Cast session suspended: reason=$reason")
+            _castIsBuffering.value = false
+            _isConnecting.value = true
+            stopPositionUpdates()
+        }
     }
     
     fun initialize(): Boolean {
@@ -429,12 +481,19 @@ class CastConnectionHandler(
                 .addControlCategory(CastMediaControlIntent.categoryForCast(CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID))
                 .build()
             
-            sessionManager?.addSessionManagerListener(sessionManagerListener, CastSession::class.java)
+            if (!sessionListenerRegistered) {
+                sessionManager?.addSessionManagerListener(sessionManagerListener, CastSession::class.java)
+                sessionListenerRegistered = true
+            }
             
             // Check if already connected
             sessionManager?.currentCastSession?.let { session ->
                 _isCasting.value = true
+                _isConnecting.value = false
                 _castDeviceName.value = session.castDevice?.friendlyName
+                castSession = session
+                _castVolume.value = session.volume.toFloat()
+                remoteMediaClient?.unregisterCallback(remoteMediaClientCallback)
                 remoteMediaClient = session.remoteMediaClient
                 remoteMediaClient?.registerCallback(remoteMediaClientCallback)
                 startPositionUpdates()
@@ -456,17 +515,67 @@ class CastConnectionHandler(
         }
     }
     
+    fun clearConnectionError() {
+        _connectionError.value = null
+    }
+
+    private fun cancelConnectTimeout() {
+        connectTimeoutJob?.cancel()
+        connectTimeoutJob = null
+    }
+
     fun connectToRoute(route: MediaRouter.RouteInfo) {
         // Ensure we're initialized before trying to connect
         if (mediaRouter == null) {
             initialize()
         }
+        val router = mediaRouter
+        if (router == null) {
+            _isConnecting.value = false
+            _connectionError.value = "Google Cast is unavailable on this device."
+            return
+        }
+
+        _connectionError.value = null
         _isConnecting.value = true
-        mediaRouter?.selectRoute(route)
+        cancelConnectTimeout()
+        connectTimeoutJob = scope.launch {
+            delay(CONNECT_TIMEOUT_MS)
+            if (_isConnecting.value && !_isCasting.value) {
+                Timber.w("Cast connection timed out for route: ${route.name}")
+                _isConnecting.value = false
+                _connectionError.value = "Could not connect to ${route.name}. Check that both devices are on the same Wi-Fi network."
+                runCatching {
+                    router.unselect(MediaRouter.UNSELECT_REASON_DISCONNECTED)
+                }
+            }
+        }
+
+        try {
+            router.selectRoute(route)
+        } catch (e: Exception) {
+            Timber.e(e, "Failed to select Cast route: ${route.name}")
+            cancelConnectTimeout()
+            _isConnecting.value = false
+            _connectionError.value = "Could not connect to ${route.name}."
+        }
     }
     
     fun disconnect() {
-        sessionManager?.endCurrentSession(true)
+        cancelConnectTimeout()
+        _connectionError.value = null
+        val activeSession = sessionManager?.currentCastSession
+        if (activeSession != null) {
+            sessionManager?.endCurrentSession(true)
+        } else {
+            val wasConnecting = _isConnecting.value
+            _isConnecting.value = false
+            if (wasConnecting) {
+                runCatching {
+                    mediaRouter?.unselect(MediaRouter.UNSELECT_REASON_DISCONNECTED)
+                }
+            }
+        }
     }
     
     fun loadCurrentMedia() {
@@ -483,6 +592,10 @@ class CastConnectionHandler(
      */
     private suspend fun buildMediaInfo(metadata: AppMediaMetadata): MediaInfo? {
         val streamUrl = musicService.getStreamUrl(metadata.id) ?: return null
+        if (!isSupportedCastStreamUrl(streamUrl)) {
+            Timber.w("Skipping Cast media load for non-HTTP stream URL (id=${metadata.id})")
+            return null
+        }
         
         val castMetadata = MediaMetadata(MediaMetadata.MEDIA_TYPE_MUSIC_TRACK).apply {
             putString(MediaMetadata.KEY_TITLE, metadata.title)
@@ -511,8 +624,10 @@ class CastConnectionHandler(
     private fun loadMediaWithQueue(metadata: AppMediaMetadata) {
         if (!_isCasting.value) return
         
+        loadMediaJob?.cancel()
         isReloadingQueue = true // Prevent sync logic from triggering during load
-        scope.launch {
+        lateinit var launchedJob: Job
+        launchedJob = scope.launch {
             try {
                 currentMediaId = metadata.id
                 _castIsBuffering.value = true
@@ -520,7 +635,6 @@ class CastConnectionHandler(
                 
                 val player = musicService.player
                 val currentIndex = player.currentMediaItemIndex
-                val mediaItemCount = player.mediaItemCount
                 val shuffleEnabled = player.shuffleModeEnabled
                 val timeline = player.currentTimeline
                 
@@ -598,15 +712,22 @@ class CastConnectionHandler(
                 }
                 
                 Timber.d("Loaded media on Cast: ${metadata.title}")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Timber.e(e, "Failed to load media on Cast")
                 _castIsBuffering.value = false
             } finally {
-                // Allow sync logic after a delay
-                delay(1500)
-                isReloadingQueue = false
+                if (loadMediaJob === launchedJob) {
+                    // Allow sync logic after a delay without letting a cancelled job clear the newer flag
+                    delay(1500)
+                    if (loadMediaJob === launchedJob) {
+                        isReloadingQueue = false
+                    }
+                }
             }
         }
+        loadMediaJob = launchedJob
     }
     
     fun play() {
@@ -771,8 +892,34 @@ class CastConnectionHandler(
     }
     
     fun release() {
+        cancelConnectTimeout()
+        _connectionError.value = null
+        loadMediaJob?.cancel()
+        loadMediaJob = null
+        syncResetJob?.cancel()
+        syncResetJob = null
         stopPositionUpdates()
         remoteMediaClient?.unregisterCallback(remoteMediaClientCallback)
-        sessionManager?.removeSessionManagerListener(sessionManagerListener, CastSession::class.java)
+        remoteMediaClient = null
+        if (sessionListenerRegistered) {
+            sessionManager?.removeSessionManagerListener(sessionManagerListener, CastSession::class.java)
+            sessionListenerRegistered = false
+        }
+    }
+
+    private companion object {
+        const val CONNECT_TIMEOUT_MS = 15_000L
     }
 }
+
+internal fun isSupportedCastStreamUrl(url: String?): Boolean {
+    val trimmed = url?.trim() ?: return false
+    return trimmed.startsWith("http://", ignoreCase = true) ||
+        trimmed.startsWith("https://", ignoreCase = true)
+}
+
+internal fun resolveCastErrorMessage(errorCode: Int): String =
+    when {
+        errorCode == 0 -> "Failed to connect to the Cast device."
+        else -> "Failed to connect to the Cast device (error $errorCode)."
+    }

@@ -9,10 +9,7 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.metrolist.innertube.YouTube
-import com.metrolist.innertube.models.AlbumItem
-import com.metrolist.innertube.models.ArtistItem
-import com.metrolist.innertube.models.PlaylistItem
-import com.metrolist.innertube.models.SongItem
+import com.metrolist.innertube.models.SearchSuggestions
 import com.metrolist.innertube.models.WatchEndpoint
 import com.metrolist.innertube.models.YTItem
 import com.metrolist.innertube.models.filterExplicit
@@ -23,7 +20,7 @@ import com.metrolist.music.constants.HideVideoSongsKey
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.SearchHistory
 import com.metrolist.music.utils.dataStore
-import com.metrolist.music.utils.get
+import com.metrolist.music.utils.getSuspend
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -36,79 +33,97 @@ import javax.inject.Inject
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
-class OnlineSearchSuggestionViewModel
+class OnlineSearchSuggestionViewModel internal constructor(
+    @ApplicationContext val context: Context,
+    database: MusicDatabase,
+    private val fetchSearchSuggestions: suspend (String) -> Result<SearchSuggestions>,
+    private val fetchUrlItem: suspend (YouTubeUrlParser.ParsedUrl) -> YTItem?,
+    private val hideExplicitProvider: suspend () -> Boolean,
+    private val hideVideoSongsProvider: suspend () -> Boolean,
+) : ViewModel() {
     @Inject
     constructor(
-        @ApplicationContext val context: Context,
+        @ApplicationContext context: Context,
         database: MusicDatabase,
-    ) : ViewModel() {
-        val query = MutableStateFlow("")
-        private val _viewState = MutableStateFlow(SearchSuggestionViewState())
-        val viewState = _viewState.asStateFlow()
+    ) : this(
+        context = context,
+        database = database,
+        fetchSearchSuggestions = { q -> YouTube.searchSuggestions(q) },
+        fetchUrlItem = ::fetchParsedUrlItem,
+        hideExplicitProvider = { context.dataStore.getSuspend(HideExplicitKey, false) },
+        hideVideoSongsProvider = { context.dataStore.getSuspend(HideVideoSongsKey, false) },
+    )
 
-        init {
-            viewModelScope.launch {
-                query
-                    .flatMapLatest { query ->
-                        if (query.isEmpty()) {
-                            database.searchHistory().map { history ->
-                                SearchSuggestionViewState(
-                                    history = history,
-                                )
-                            }
-                        } else {
-                            // Check if query is a YouTube URL
-                            val parsedUrl = YouTubeUrlParser.parse(query)
-                            if (parsedUrl != null) {
-                                // Fetch content from YouTube URL
-                                val parsedItem = fetchParsedUrlItem(parsedUrl)
-                                database
-                                    .searchHistory(query)
-                                    .map { it.take(3) }
-                                    .map { history ->
-                                        SearchSuggestionViewState(
-                                            history = history,
-                                            suggestions = emptyList(),
-                                            items = parsedItem?.let { listOf(it) } ?: emptyList(),
-                                            parsedUrlItem = parsedItem,
-                                            isUrlQuery = true,
-                                        )
-                                    }
-                            } else {
-                                val result = YouTube.searchSuggestions(query).getOrNull()
-                                val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-                                val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
+    val query = MutableStateFlow("")
+    private val _viewState = MutableStateFlow(SearchSuggestionViewState())
+    val viewState = _viewState.asStateFlow()
 
-                                database
-                                    .searchHistory(query)
-                                    .map { it.take(3) }
-                                    .map { history ->
-                                        SearchSuggestionViewState(
-                                            history = history,
-                                            suggestions =
-                                                result
-                                                    ?.queries
-                                                    ?.filter { suggestionQuery ->
-                                                        history.none { it.query == suggestionQuery }
-                                                    }.orEmpty(),
-                                            items =
-                                                result
-                                                    ?.recommendedItems
-                                                    ?.distinctBy { it.id }
-                                                    ?.filterExplicit(hideExplicit)
-                                                    ?.filterVideoSongs(hideVideoSongs)
-                                                    .orEmpty(),
-                                        )
-                                    }
-                            }
+    init {
+        viewModelScope.launch {
+            query
+                .flatMapLatest { query ->
+                    if (query.isEmpty()) {
+                        database.searchHistory().map { history ->
+                            SearchSuggestionViewState(
+                                history = history,
+                            )
                         }
-                    }.collect {
-                        _viewState.value = it
-                    }
-            }
-        }
+                    } else {
+                        // Check if query is a YouTube URL
+                        val parsedUrl = YouTubeUrlParser.parse(query)
+                        if (parsedUrl != null) {
+                            // Fetch content from YouTube URL
+                            val parsedItem = fetchUrlItem(parsedUrl)
+                            database
+                                .searchHistory(query)
+                                .map { it.take(3) }
+                                .map { history ->
+                                    SearchSuggestionViewState(
+                                        history = history,
+                                        suggestions = emptyList(),
+                                        items = parsedItem?.let { listOf(it) } ?: emptyList(),
+                                        parsedUrlItem = parsedItem,
+                                        isUrlQuery = true,
+                                    )
+                                }
+                        } else {
+                            val result = fetchSearchSuggestions(query).getOrNull()
+                            val hideExplicit = hideExplicitProvider()
+                            val hideVideoSongs = hideVideoSongsProvider()
 
-        private suspend fun fetchParsedUrlItem(parsedUrl: YouTubeUrlParser.ParsedUrl): YTItem? =
+                            database
+                                .searchHistory(query)
+                                .map { it.take(3) }
+                                .map { history ->
+                                    SearchSuggestionViewState(
+                                        history = history,
+                                        suggestions =
+                                            result
+                                                ?.queries
+                                                ?.filter { it.isNotBlank() }
+                                                ?.distinct()
+                                                ?.filter { suggestionQuery ->
+                                                    history.none { it.query == suggestionQuery }
+                                                }.orEmpty(),
+                                        items =
+                                            result
+                                                ?.recommendedItems
+                                                ?.distinctBy { it.id }
+                                                ?.filterExplicit(hideExplicit)
+                                                ?.filterVideoSongs(hideVideoSongs)
+                                                .orEmpty(),
+                                    )
+                                }
+                        }
+                    }
+                }.collect {
+                    _viewState.value = it
+                }
+        }
+    }
+
+    private companion object {
+        suspend fun fetchParsedUrlItem(parsedUrl: YouTubeUrlParser.ParsedUrl): YTItem? =
             when (parsedUrl) {
                 is YouTubeUrlParser.ParsedUrl.Video -> {
                     // Use next() to get the song details from a video ID
@@ -161,6 +176,7 @@ class OnlineSearchSuggestionViewModel
                 }
             }
     }
+}
 
 data class SearchSuggestionViewState(
     val history: List<SearchHistory> = emptyList(),

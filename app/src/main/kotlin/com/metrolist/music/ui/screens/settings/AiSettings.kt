@@ -25,7 +25,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import androidx.compose.foundation.shape.RoundedCornerShape
+import com.metrolist.music.ui.component.SargamGlassSheetDefaults
+import com.metrolist.music.ui.component.SargamTopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +40,7 @@ import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
@@ -174,6 +177,9 @@ fun AiSettings(navController: NavController) {
     if (showProviderHelpDialog) {
         AlertDialog(
             onDismissRequest = { showProviderHelpDialog = false },
+            containerColor = SargamGlassSheetDefaults.containerColor(),
+            shape = RoundedCornerShape(28.dp),
+            tonalElevation = 0.dp,
             confirmButton = {
                 TextButton(onClick = { showProviderHelpDialog = false }) {
                     Text(stringResource(android.R.string.ok))
@@ -241,6 +247,9 @@ fun AiSettings(navController: NavController) {
     if (showTranslateModeHelpDialog) {
         AlertDialog(
             onDismissRequest = { showTranslateModeHelpDialog = false },
+            containerColor = SargamGlassSheetDefaults.containerColor(),
+            shape = RoundedCornerShape(28.dp),
+            tonalElevation = 0.dp,
             confirmButton = {
                 TextButton(onClick = { showTranslateModeHelpDialog = false }) {
                     Text(stringResource(android.R.string.ok))
@@ -340,6 +349,7 @@ fun AiSettings(navController: NavController) {
             title = { Text(stringResource(R.string.ai_api_key)) },
             icon = { Icon(painterResource(R.drawable.key), null) },
             initialTextFieldValue = TextFieldValue(text = openRouterApiKey),
+            visualTransformation = PasswordVisualTransformation(),
             onDone = {
                 openRouterApiKey = it
                 showApiKeyDialog = false
@@ -353,6 +363,7 @@ fun AiSettings(navController: NavController) {
             title = { Text("DeepL ${stringResource(R.string.ai_api_key)}") },
             icon = { Icon(painterResource(R.drawable.key), null) },
             initialTextFieldValue = TextFieldValue(text = deeplApiKey),
+            visualTransformation = PasswordVisualTransformation(),
             onDone = {
                 deeplApiKey = it
                 showDeeplApiKeyDialog = false
@@ -649,15 +660,8 @@ fun AiSettings(navController: NavController) {
         Spacer(modifier = Modifier.height(16.dp))
     }
 
-    TopAppBar(
-        title = { Text(stringResource(R.string.ai_lyrics_translation)) },
-        navigationIcon = {
-            IconButton(onClick = { navController.navigateUp() }) {
-                Icon(
-                    painterResource(R.drawable.arrow_back),
-                    contentDescription = null,
-                )
-            }
-        },
+    SargamTopAppBar(
+        title = stringResource(R.string.ai_lyrics_translation),
+        onNavigateUp = { navController.navigateUp() },
     )
 }

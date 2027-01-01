@@ -3,14 +3,21 @@ package com.metrolist.music.utils
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.net.Uri
+import androidx.core.content.FileProvider
 import androidx.test.core.app.ApplicationProvider
+import com.metrolist.music.BuildConfig
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import android.os.StatFs
 import io.ktor.utils.io.ByteReadChannel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
@@ -26,13 +33,20 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.security.cert.CertificateFactory
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
@@ -46,10 +60,24 @@ class UpdaterTest {
 
     @After
     fun resetUpdaterTestHooks() {
+        Updater.cancelActiveDownload()
         Updater.client.close()
         Updater.client = HttpClient()
         Updater.httpConnectionFactory = { it.openConnection() as HttpURLConnection }
         Updater.apkIdentityReader = { context, file -> Updater.readApkIdentity(context, file) }
+        Updater.apkUriProvider = { context, file ->
+            FileProvider.getUriForFile(context, "${BuildConfig.APPLICATION_ID}.provider", file)
+        }
+        Updater.availableStorageBytesProvider = { dir ->
+            try {
+                val statFsAvailable = StatFs(dir.absolutePath).availableBytes
+                if (statFsAvailable > 0L) statFsAvailable else dir.usableSpace
+            } catch (_: Exception) {
+                dir.usableSpace.takeIf { it > 0L } ?: Long.MAX_VALUE
+            }
+        }
+        Updater.progressDispatcher = Dispatchers.Main
+        Updater.clearCache()
     }
 
     @Test
@@ -684,6 +712,739 @@ class UpdaterTest {
         assertTrue(result.exceptionOrNull()?.message?.contains("500") == true)
     }
 
+    @Test
+    fun `parseUpdateManifest accepts valid release manifest and normalizes fields`() {
+        val manifestJson = """
+            {
+              "versionCode": 155,
+              "versionName": "13.6.6",
+              "packageName": "com.metrolist.music",
+              "apkUrl": "https://github.com/sauravmishra05/Sargam/releases/download/v13.6.6/Sargam.apk",
+              "sha256": "58622AC18AA39AA2CCEAD247440EF2ECE66D302BFB8294C160BFE3C41AE8052A",
+              "releaseNotes": ["Sargam 13.6.6 release", "Playback stability"],
+              "forceUpdate": false
+            }
+        """.trimIndent()
+
+        val result = Updater.parseUpdateManifest(manifestJson)
+
+        assertTrue(result.isSuccess)
+        val manifest = result.getOrThrow()
+        assertEquals(155, manifest.versionCode)
+        assertEquals("13.6.6", manifest.versionName)
+        assertEquals("com.metrolist.music", manifest.packageName)
+        assertEquals("https://github.com/sauravmishra05/Sargam/releases/download/v13.6.6/Sargam.apk", manifest.apkUrl)
+        assertEquals("58622ac18aa39aa2ccead247440ef2ece66d302bfb8294c160bfe3c41ae8052a", manifest.sha256)
+        assertEquals("Sargam 13.6.6 release\nPlayback stability", manifest.releaseNotes)
+        assertFalse(manifest.forceUpdate)
+    }
+
+    @Test
+    fun `parseUpdateManifest rejects debug APKs and untrusted URLs`() {
+        val debugRelativeManifest = """
+            {
+              "versionCode": 155,
+              "versionName": "13.6.6",
+              "packageName": "com.metrolist.music",
+              "apkUrl": "./downloads/app-universal-foss-debug.apk",
+              "sha256": "$validTestHash"
+            }
+        """.trimIndent()
+        assertTrue(Updater.parseUpdateManifest(debugRelativeManifest).isFailure)
+
+        val debugGithubManifest = """
+            {
+              "versionCode": 155,
+              "versionName": "13.6.6",
+              "packageName": "com.metrolist.music",
+              "apkUrl": "https://github.com/sauravmishra05/Sargam/releases/download/v13.6.6/Sargam-debug.apk",
+              "sha256": "$validTestHash"
+            }
+        """.trimIndent()
+        assertTrue(Updater.parseUpdateManifest(debugGithubManifest).isFailure)
+
+        val wrongRepoWebManifest = """
+            {
+              "versionCode": 155,
+              "versionName": "13.6.6",
+              "packageName": "com.metrolist.music",
+              "apkUrl": "https://github.com/sauravmishra05/sargam-web/raw/main/downloads/app-foss-release.apk",
+              "sha256": "$validTestHash"
+            }
+        """.trimIndent()
+        assertTrue(Updater.parseUpdateManifest(wrongRepoWebManifest).isFailure)
+    }
+
+    @Test
+    fun `parseUpdateManifest rejects missing or malformed fields and wrong package`() {
+        assertTrue(Updater.parseUpdateManifest("not json").isFailure)
+
+        val missingVersionCode = """
+            {
+              "versionName": "13.6.6",
+              "packageName": "com.metrolist.music",
+              "apkUrl": "$officialApkUrl",
+              "sha256": "$validTestHash"
+            }
+        """.trimIndent()
+        assertTrue(Updater.parseUpdateManifest(missingVersionCode).isFailure)
+
+        val malformedVersionName = """
+            {
+              "versionCode": 155,
+              "versionName": "invalid-version",
+              "packageName": "com.metrolist.music",
+              "apkUrl": "$officialApkUrl",
+              "sha256": "$validTestHash"
+            }
+        """.trimIndent()
+        assertTrue(Updater.parseUpdateManifest(malformedVersionName).isFailure)
+
+        val wrongPackageManifest = """
+            {
+              "versionCode": 155,
+              "versionName": "13.6.6",
+              "packageName": "com.metrolist.music.debug",
+              "apkUrl": "$officialApkUrl",
+              "sha256": "$validTestHash"
+            }
+        """.trimIndent()
+        assertTrue(Updater.parseUpdateManifest(wrongPackageManifest).isFailure)
+
+        val missingHashManifest = """
+            {
+              "versionCode": 155,
+              "versionName": "13.6.6",
+              "packageName": "com.metrolist.music",
+              "apkUrl": "$officialApkUrl"
+            }
+        """.trimIndent()
+        assertTrue(Updater.parseUpdateManifest(missingHashManifest).isFailure)
+    }
+
+    @Test
+    fun `debuggable APK identity and debug APK filenames are rejected`() = runBlocking {
+        assertFalse(
+            Updater.isTrustedApkIdentity(
+                ApkIdentity(
+                    packageName = "com.metrolist.music",
+                    signerCertificateSha256 = listOf(trustedSignerSha256),
+                    isDebuggable = true
+                )
+            )
+        )
+
+        val debugAssetsJson = JSONArray(
+            """[
+                {
+                    "name": "app-foss-debug.apk",
+                    "browser_download_url": "https://github.com/sauravmishra05/Sargam/releases/download/v13.6.6/app-foss-debug.apk",
+                    "sha256": "$validTestHash"
+                },
+                {
+                    "name": "Sargam-debug.apk",
+                    "browser_download_url": "https://github.com/sauravmishra05/Sargam/releases/download/v13.6.6/Sargam-debug.apk",
+                    "sha256": "$validTestHash"
+                }
+            ]""".trimIndent()
+        )
+        assertTrue(Updater.parseAssets(debugAssetsJson).isEmpty())
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val bytes = "debuggable APK payload".toByteArray()
+        Updater.httpConnectionFactory = { url ->
+            FakeHttpURLConnection(url, FakeResponse(HttpURLConnection.HTTP_OK, bytes))
+        }
+        Updater.apkIdentityReader = { _, _ ->
+            ApkIdentity("com.metrolist.music", listOf(trustedSignerSha256), isDebuggable = true)
+        }
+
+        val result = Updater.downloadAndVerifyApkDetailed(context, officialApkUrl, sha256(bytes))
+        assertTrue(result is DownloadResult.Failure)
+        assertEquals(UpdateFailureReason.IDENTITY_MISMATCH, (result as DownloadResult.Failure).reason)
+        assertFalse(File(context.cacheDir, "sargam_update_installer.apk").exists())
+    }
+
+    @Test
+    fun `download failure cleans temp file and allows retry to succeed`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val validBytes = "verified Sargam release APK".toByteArray()
+        val expectedHash = sha256(validBytes)
+        val tempApk = File(context.cacheDir, "sargam_update_installer.apk")
+        val responses = mutableListOf(
+            FakeResponse(HttpURLConnection.HTTP_INTERNAL_ERROR),
+            FakeResponse(HttpURLConnection.HTTP_OK, "corrupted bytes".toByteArray()),
+            FakeResponse(HttpURLConnection.HTTP_OK, validBytes)
+        )
+        Updater.httpConnectionFactory = { url ->
+            FakeHttpURLConnection(url, responses.removeAt(0))
+        }
+        Updater.apkIdentityReader = { _, _ ->
+            ApkIdentity("com.metrolist.music", listOf(trustedSignerSha256), isDebuggable = false)
+        }
+
+        val firstAttempt = Updater.downloadAndVerifyApkDetailed(context, officialApkUrl, expectedHash)
+        assertTrue(firstAttempt is DownloadResult.Failure)
+        assertEquals(UpdateFailureReason.NETWORK_OR_HTTP_ERROR, (firstAttempt as DownloadResult.Failure).reason)
+        assertFalse(tempApk.exists())
+
+        val secondAttempt = Updater.downloadAndVerifyApkDetailed(context, officialApkUrl, expectedHash)
+        assertTrue(secondAttempt is DownloadResult.Failure)
+        assertEquals(UpdateFailureReason.CHECKSUM_MISMATCH, (secondAttempt as DownloadResult.Failure).reason)
+        assertFalse(tempApk.exists())
+
+        val retrySuccess = Updater.downloadAndVerifyApkDetailed(context, officialApkUrl, expectedHash)
+        assertTrue(retrySuccess is DownloadResult.Success)
+        val downloadedFile = (retrySuccess as DownloadResult.Success).file
+        assertTrue(downloadedFile.exists())
+        assertTrue(Updater.verifySha256(downloadedFile, expectedHash))
+        assertTrue(downloadedFile.delete())
+    }
+
+    @Test
+    fun `installer handoff launches package archive intent for verified release APK`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val fixture = signedApkFixture()
+        val apkFile = File(context.cacheDir, "sargam_update_installer.apk").apply {
+            fixture.copyTo(this, overwrite = true)
+        }
+        val expectedHash = sha256(apkFile)
+        Updater.apkIdentityReader = { _, _ ->
+            ApkIdentity("com.metrolist.music", listOf(trustedSignerSha256), isDebuggable = false)
+        }
+        Updater.apkUriProvider = { _, file ->
+            Uri.parse("content://${BuildConfig.APPLICATION_ID}.provider/cache/${file.name}")
+        }
+        val capturingContext = CapturingContext(context)
+
+        val launched = Updater.launchApkInstaller(capturingContext, apkFile, expectedHash)
+
+        assertTrue(launched)
+        assertEquals(1, capturingContext.startedIntents.size)
+        val intent = capturingContext.startedIntents.single()
+        assertEquals(Intent.ACTION_VIEW, intent.action)
+        assertEquals("application/vnd.android.package-archive", intent.type)
+        assertTrue((intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
+        assertTrue((intent.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
+        assertEquals("content", intent.data?.scheme)
+        assertTrue(apkFile.delete())
+    }
+
+    @Test
+    fun `repository update manifests parse cleanly and agree with updater rules`() {
+        val manifestPaths = listOf(
+            "../update.json",
+            "../sargam-update.json",
+            "../sargam-web/update.json",
+            "../sargam-web/sargam-update.json"
+        ).mapNotNull { path ->
+            File(path).takeIf { it.exists() } ?: File(path.removePrefix("../")).takeIf { it.exists() }
+        }
+
+        assertEquals(4, manifestPaths.size)
+        manifestPaths.forEach { file ->
+            val parsed = Updater.parseUpdateManifest(file.readText())
+            assertTrue("Manifest ${file.path} failed validation: ${parsed.exceptionOrNull()}", parsed.isSuccess)
+            val manifest = parsed.getOrThrow()
+            assertEquals("com.metrolist.music", manifest.packageName)
+            assertTrue(manifest.apkUrl.startsWith("https://github.com/sauravmishra05/Sargam/releases/download/"))
+            assertTrue(manifest.apkUrl.endsWith("/Sargam.apk"))
+        }
+    }
+
+    @Test
+    fun `cancelActiveDownload disconnects active connection deletes partial APK and allows retry`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        Updater.progressDispatcher = Dispatchers.Unconfined
+        Updater.availableStorageBytesProvider = { Long.MAX_VALUE }
+        val tempApk = File(context.cacheDir, "sargam_update_installer.apk")
+        val firstChunkRead = CountDownLatch(1)
+        val disconnected = AtomicBoolean(false)
+        val releaseBlockedRead = CountDownLatch(1)
+        val validBytes = "verified Sargam APK after cancel retry".toByteArray()
+        val expectedHash = sha256(validBytes)
+        val attemptCount = AtomicInteger(0)
+
+        Updater.httpConnectionFactory = { url ->
+            val attempt = attemptCount.incrementAndGet()
+            if (attempt == 1) {
+                val stream = object : InputStream() {
+                    private var chunkReturned = false
+                    override fun read(): Int = -1
+                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                        if (!chunkReturned) {
+                            chunkReturned = true
+                            val chunk = "partial-apk-bytes".toByteArray()
+                            System.arraycopy(chunk, 0, b, off, chunk.size)
+                            firstChunkRead.countDown()
+                            return chunk.size
+                        }
+                        releaseBlockedRead.await(5, TimeUnit.SECONDS)
+                        throw SocketException("Connection reset by cancel")
+                    }
+                }
+                FakeHttpURLConnection(
+                    url = url,
+                    response = FakeResponse(
+                        statusCode = HttpURLConnection.HTTP_OK,
+                        contentLength = 1024L,
+                        inputStreamFactory = { stream },
+                        onDisconnect = {
+                            disconnected.set(true)
+                            releaseBlockedRead.countDown()
+                        },
+                    ),
+                )
+            } else {
+                FakeHttpURLConnection(
+                    url = url,
+                    response = FakeResponse(
+                        statusCode = HttpURLConnection.HTTP_OK,
+                        body = validBytes,
+                        contentLength = validBytes.size.toLong(),
+                    ),
+                )
+            }
+        }
+        Updater.apkIdentityReader = { _, _ ->
+            ApkIdentity("com.metrolist.music", listOf(trustedSignerSha256), isDebuggable = false)
+        }
+
+        val deferred = async(Dispatchers.Default) {
+            Updater.downloadAndVerifyApkDetailed(context, officialApkUrl, expectedHash)
+        }
+
+        assertTrue(firstChunkRead.await(5, TimeUnit.SECONDS))
+        assertTrue(Updater.isDownloadInProgress())
+        assertTrue(Updater.cancelActiveDownload())
+
+        val cancelledResult = deferred.await()
+        assertTrue(cancelledResult is DownloadResult.Failure)
+        assertEquals(UpdateFailureReason.CANCELLED, (cancelledResult as DownloadResult.Failure).reason)
+        assertTrue(disconnected.get())
+        assertFalse(Updater.isDownloadInProgress())
+        assertFalse(tempApk.exists())
+
+        val retryResult = Updater.downloadAndVerifyApkDetailed(context, officialApkUrl, expectedHash)
+        assertTrue(retryResult is DownloadResult.Success)
+        val downloaded = (retryResult as DownloadResult.Success).file
+        assertTrue(downloaded.exists())
+        assertTrue(downloaded.delete())
+    }
+
+    @Test
+    fun `cancelling download coroutine disconnects connection and cleans up partial APK`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        Updater.progressDispatcher = Dispatchers.Unconfined
+        Updater.availableStorageBytesProvider = { Long.MAX_VALUE }
+        val tempApk = File(context.cacheDir, "sargam_update_installer.apk")
+        val firstChunkRead = CountDownLatch(1)
+        val disconnected = AtomicBoolean(false)
+        val releaseBlockedRead = CountDownLatch(1)
+
+        Updater.httpConnectionFactory = { url ->
+            val stream = object : InputStream() {
+                private var chunkReturned = false
+                override fun read(): Int = -1
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    if (!chunkReturned) {
+                        chunkReturned = true
+                        val chunk = "partial-coroutine-cancel".toByteArray()
+                        System.arraycopy(chunk, 0, b, off, chunk.size)
+                        firstChunkRead.countDown()
+                        return chunk.size
+                    }
+                    releaseBlockedRead.await(5, TimeUnit.SECONDS)
+                    throw SocketException("Closed on coroutine cancel")
+                }
+            }
+            FakeHttpURLConnection(
+                url = url,
+                response = FakeResponse(
+                    statusCode = HttpURLConnection.HTTP_OK,
+                    contentLength = 2048L,
+                    inputStreamFactory = { stream },
+                    onDisconnect = {
+                        disconnected.set(true)
+                        releaseBlockedRead.countDown()
+                    },
+                ),
+            )
+        }
+
+        val job = async(Dispatchers.Default) {
+            Updater.downloadAndVerifyApkDetailed(context, officialApkUrl, validTestHash)
+        }
+
+        assertTrue(firstChunkRead.await(5, TimeUnit.SECONDS))
+        job.cancel()
+
+        val thrown = runCatching { job.await() }.exceptionOrNull()
+        assertTrue(thrown is CancellationException)
+        assertTrue(disconnected.get())
+        assertFalse(Updater.isDownloadInProgress())
+        assertFalse(tempApk.exists())
+    }
+
+    @Test
+    fun `duplicate simultaneous download is rejected without disrupting active download or partial APK`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        Updater.progressDispatcher = Dispatchers.Unconfined
+        Updater.availableStorageBytesProvider = { Long.MAX_VALUE }
+        val tempApk = File(context.cacheDir, "sargam_update_installer.apk")
+        val firstChunkRead = CountDownLatch(1)
+        val allowFinish = CountDownLatch(1)
+        val firstPart = "first-half-".toByteArray()
+        val secondPart = "second-half-apk".toByteArray()
+        val fullBytes = firstPart + secondPart
+        val expectedHash = sha256(fullBytes)
+        val connectionAttempts = AtomicInteger(0)
+
+        Updater.httpConnectionFactory = { url ->
+            connectionAttempts.incrementAndGet()
+            val stream = object : InputStream() {
+                private var stage = 0
+                override fun read(): Int = -1
+                override fun read(b: ByteArray, off: Int, len: Int): Int =
+                    when (stage) {
+                        0 -> {
+                            stage = 1
+                            System.arraycopy(firstPart, 0, b, off, firstPart.size)
+                            firstChunkRead.countDown()
+                            firstPart.size
+                        }
+                        1 -> {
+                            stage = 2
+                            allowFinish.await(5, TimeUnit.SECONDS)
+                            System.arraycopy(secondPart, 0, b, off, secondPart.size)
+                            secondPart.size
+                        }
+                        else -> -1
+                    }
+            }
+            FakeHttpURLConnection(
+                url = url,
+                response = FakeResponse(
+                    statusCode = HttpURLConnection.HTTP_OK,
+                    contentLength = fullBytes.size.toLong(),
+                    inputStreamFactory = { stream },
+                ),
+            )
+        }
+        Updater.apkIdentityReader = { _, _ ->
+            ApkIdentity("com.metrolist.music", listOf(trustedSignerSha256), isDebuggable = false)
+        }
+
+        val firstJob = async(Dispatchers.Default) {
+            Updater.downloadAndVerifyApkDetailed(context, officialApkUrl, expectedHash)
+        }
+
+        assertTrue(firstChunkRead.await(5, TimeUnit.SECONDS))
+        assertTrue(tempApk.exists())
+
+        val duplicateResult = Updater.downloadAndVerifyApkDetailed(context, officialApkUrl, expectedHash)
+        assertTrue(duplicateResult is DownloadResult.Failure)
+        assertEquals(
+            UpdateFailureReason.DOWNLOAD_ALREADY_IN_PROGRESS,
+            (duplicateResult as DownloadResult.Failure).reason,
+        )
+        // Must not open a second connection or delete the active download's partial APK
+        assertEquals(1, connectionAttempts.get())
+        assertTrue(tempApk.exists())
+
+        allowFinish.countDown()
+        val firstResult = firstJob.await()
+        assertTrue(firstResult is DownloadResult.Success)
+        val downloaded = (firstResult as DownloadResult.Success).file
+        assertTrue(Updater.verifySha256(downloaded, expectedHash))
+        assertFalse(Updater.isDownloadInProgress())
+        assertTrue(downloaded.delete())
+    }
+
+    @Test
+    fun `timeout error returns TIMEOUT deletes partial APK and recovers on retry`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        Updater.progressDispatcher = Dispatchers.Unconfined
+        Updater.availableStorageBytesProvider = { Long.MAX_VALUE }
+        val tempApk = File(context.cacheDir, "sargam_update_installer.apk")
+        val validBytes = "verified APK after timeout".toByteArray()
+        val expectedHash = sha256(validBytes)
+        val attemptCount = AtomicInteger(0)
+
+        Updater.httpConnectionFactory = { url ->
+            if (attemptCount.incrementAndGet() == 1) {
+                val stream = object : InputStream() {
+                    private var first = true
+                    override fun read(): Int = -1
+                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                        if (first) {
+                            first = false
+                            val chunk = "partial".toByteArray()
+                            System.arraycopy(chunk, 0, b, off, chunk.size)
+                            return chunk.size
+                        }
+                        throw SocketTimeoutException("Read timed out")
+                    }
+                }
+                FakeHttpURLConnection(
+                    url = url,
+                    response = FakeResponse(
+                        statusCode = HttpURLConnection.HTTP_OK,
+                        contentLength = 512L,
+                        inputStreamFactory = { stream },
+                    ),
+                )
+            } else {
+                FakeHttpURLConnection(
+                    url = url,
+                    response = FakeResponse(
+                        statusCode = HttpURLConnection.HTTP_OK,
+                        body = validBytes,
+                        contentLength = validBytes.size.toLong(),
+                    ),
+                )
+            }
+        }
+        Updater.apkIdentityReader = { _, _ ->
+            ApkIdentity("com.metrolist.music", listOf(trustedSignerSha256), isDebuggable = false)
+        }
+
+        val timeoutResult = Updater.downloadAndVerifyApkDetailed(context, officialApkUrl, expectedHash)
+        assertTrue(timeoutResult is DownloadResult.Failure)
+        assertEquals(UpdateFailureReason.TIMEOUT, (timeoutResult as DownloadResult.Failure).reason)
+        assertFalse(tempApk.exists())
+
+        val retryResult = Updater.downloadAndVerifyApkDetailed(context, officialApkUrl, expectedHash)
+        assertTrue(retryResult is DownloadResult.Success)
+        assertTrue((retryResult as DownloadResult.Success).file.delete())
+    }
+
+    @Test
+    fun `insufficient storage pre-check and ENOSPC error return INSUFFICIENT_STORAGE and clean up temp APK`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        Updater.progressDispatcher = Dispatchers.Unconfined
+        val tempApk = File(context.cacheDir, "sargam_update_installer.apk")
+        val payload = "Sargam APK storage check payload".toByteArray()
+        val expectedHash = sha256(payload)
+
+        // Pre-check: available storage smaller than Content-Length
+        Updater.availableStorageBytesProvider = { 10L }
+        Updater.httpConnectionFactory = { url ->
+            FakeHttpURLConnection(
+                url = url,
+                response = FakeResponse(
+                    statusCode = HttpURLConnection.HTTP_OK,
+                    body = payload,
+                    contentLength = 10_000L,
+                ),
+            )
+        }
+
+        val preCheckResult = Updater.downloadAndVerifyApkDetailed(context, officialApkUrl, expectedHash)
+        assertTrue(preCheckResult is DownloadResult.Failure)
+        assertEquals(UpdateFailureReason.INSUFFICIENT_STORAGE, (preCheckResult as DownloadResult.Failure).reason)
+        assertFalse(tempApk.exists())
+
+        // Mid-stream ENOSPC failure
+        Updater.availableStorageBytesProvider = { Long.MAX_VALUE }
+        Updater.httpConnectionFactory = { url ->
+            val stream = object : InputStream() {
+                private var first = true
+                override fun read(): Int = -1
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    if (first) {
+                        first = false
+                        val chunk = "partial".toByteArray()
+                        System.arraycopy(chunk, 0, b, off, chunk.size)
+                        return chunk.size
+                    }
+                    throw IOException("write failed: ENOSPC (No space left on device)")
+                }
+            }
+            FakeHttpURLConnection(
+                url = url,
+                response = FakeResponse(
+                    statusCode = HttpURLConnection.HTTP_OK,
+                    contentLength = 1024L,
+                    inputStreamFactory = { stream },
+                ),
+            )
+        }
+
+        val enospcResult = Updater.downloadAndVerifyApkDetailed(context, officialApkUrl, expectedHash)
+        assertTrue(enospcResult is DownloadResult.Failure)
+        assertEquals(UpdateFailureReason.INSUFFICIENT_STORAGE, (enospcResult as DownloadResult.Failure).reason)
+        assertFalse(tempApk.exists())
+    }
+
+    @Test
+    fun `download reports accurate throttled progress updates from 0 to 100 percent`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        Updater.progressDispatcher = Dispatchers.Unconfined
+        Updater.availableStorageBytesProvider = { Long.MAX_VALUE }
+        val payload = ByteArray(20_000) { (it % 251).toByte() }
+        val expectedHash = sha256(payload)
+        val reportedProgress = mutableListOf<Float>()
+
+        Updater.httpConnectionFactory = { url ->
+            FakeHttpURLConnection(
+                url = url,
+                response = FakeResponse(
+                    statusCode = HttpURLConnection.HTTP_OK,
+                    body = payload,
+                    contentLength = payload.size.toLong(),
+                ),
+            )
+        }
+        Updater.apkIdentityReader = { _, _ ->
+            ApkIdentity("com.metrolist.music", listOf(trustedSignerSha256), isDebuggable = false)
+        }
+
+        val result = Updater.downloadAndVerifyApkDetailed(
+            context = context,
+            downloadUrl = officialApkUrl,
+            expectedSha256 = expectedHash,
+        ) { progress ->
+            reportedProgress += progress
+        }
+
+        assertTrue(result is DownloadResult.Success)
+        assertTrue(reportedProgress.isNotEmpty())
+        assertEquals(0f, reportedProgress.first(), 0.0001f)
+        assertEquals(1f, reportedProgress.last(), 0.0001f)
+        assertTrue(reportedProgress.zipWithNext().all { (a, b) -> b >= a })
+        assertTrue((result as DownloadResult.Success).file.delete())
+    }
+
+    @Test
+    fun `pre-install verification rejects APK tampered after download before launching installer`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val fixture = signedApkFixture()
+        val apkFile = File(context.cacheDir, "sargam_update_installer.apk").apply {
+            fixture.copyTo(this, overwrite = true)
+        }
+        val expectedHash = sha256(apkFile)
+
+        // Tamper APK bytes after initial verification
+        apkFile.appendBytes("tampered".toByteArray())
+
+        Updater.apkIdentityReader = { _, _ ->
+            ApkIdentity("com.metrolist.music", listOf(trustedSignerSha256), isDebuggable = false)
+        }
+        val capturingContext = CapturingContext(context)
+
+        assertFalse(Updater.launchApkInstaller(capturingContext, apkFile, expectedHash))
+        assertTrue(capturingContext.startedIntents.isEmpty())
+        assertFalse(apkFile.exists())
+    }
+
+    @Test
+    fun `download completion does not automatically launch package installer and requires explicit install trigger`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val capturingContext = CapturingContext(context)
+        Updater.progressDispatcher = Dispatchers.Unconfined
+        Updater.availableStorageBytesProvider = { Long.MAX_VALUE }
+        val fixtureBytes = signedApkFixture().readBytes()
+        val expectedHash = sha256(fixtureBytes)
+
+        Updater.httpConnectionFactory = { url ->
+            FakeHttpURLConnection(
+                url = url,
+                response = FakeResponse(
+                    statusCode = HttpURLConnection.HTTP_OK,
+                    body = fixtureBytes,
+                    contentLength = fixtureBytes.size.toLong(),
+                ),
+            )
+        }
+        Updater.apkIdentityReader = { _, _ ->
+            ApkIdentity("com.metrolist.music", listOf(trustedSignerSha256), isDebuggable = false)
+        }
+        Updater.apkUriProvider = { _, apkFile ->
+            Uri.parse("content://com.metrolist.music.provider/cache/${apkFile.name}")
+        }
+
+        val downloadResult = Updater.downloadAndVerifyApkDetailed(
+            context = capturingContext,
+            downloadUrl = officialApkUrl,
+            expectedSha256 = expectedHash,
+        )
+        assertTrue(downloadResult is DownloadResult.Success)
+        val verifiedFile = (downloadResult as DownloadResult.Success).file
+        assertTrue(verifiedFile.exists())
+        // Download alone must never launch the Android package installer.
+        assertTrue(capturingContext.startedIntents.isEmpty())
+
+        // Without install permission, explicit install request does not launch installer.
+        assertEquals(
+            ExplicitInstallOutcome.PERMISSION_REQUIRED,
+            Updater.tryInstallVerifiedUpdate(
+                context = capturingContext,
+                apkFile = verifiedFile,
+                expectedSha256 = expectedHash,
+                canInstallChecker = { false },
+            ),
+        )
+        assertTrue(capturingContext.startedIntents.isEmpty())
+
+        // Explicit install tap with permission granted launches the package installer intent.
+        assertEquals(
+            ExplicitInstallOutcome.LAUNCHED,
+            Updater.tryInstallVerifiedUpdate(
+                context = capturingContext,
+                apkFile = verifiedFile,
+                expectedSha256 = expectedHash,
+                canInstallChecker = { true },
+            ),
+        )
+        assertEquals(1, capturingContext.startedIntents.size)
+        val installerIntent = capturingContext.startedIntents.single()
+        assertEquals(Intent.ACTION_VIEW, installerIntent.action)
+        assertEquals("application/vnd.android.package-archive", installerIntent.type)
+        assertTrue((installerIntent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
+        assertTrue((installerIntent.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
+        assertTrue(verifiedFile.delete())
+    }
+
+    @Test
+    fun `tryInstallVerifiedUpdate rejects missing or tampered APK before launching installer`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val capturingContext = CapturingContext(context)
+        val missingFile = File(context.cacheDir, "missing_update_installer.apk").apply { delete() }
+
+        assertEquals(
+            ExplicitInstallOutcome.NOT_DOWNLOADED,
+            Updater.tryInstallVerifiedUpdate(
+                context = capturingContext,
+                apkFile = missingFile,
+                expectedSha256 = validTestHash,
+                canInstallChecker = { true },
+            ),
+        )
+        assertTrue(capturingContext.startedIntents.isEmpty())
+
+        val apkFile = File(context.cacheDir, "sargam_update_installer.apk").apply {
+            signedApkFixture().copyTo(this, overwrite = true)
+        }
+        val expectedHash = sha256(apkFile)
+        apkFile.appendBytes("tampered".toByteArray())
+        Updater.apkIdentityReader = { _, _ ->
+            ApkIdentity("com.metrolist.music", listOf(trustedSignerSha256), isDebuggable = false)
+        }
+
+        assertEquals(
+            ExplicitInstallOutcome.VERIFICATION_FAILED,
+            Updater.tryInstallVerifiedUpdate(
+                context = capturingContext,
+                apkFile = apkFile,
+                expectedSha256 = expectedHash,
+                canInstallChecker = { true },
+            ),
+        )
+        assertTrue(capturingContext.startedIntents.isEmpty())
+        assertFalse(apkFile.exists())
+    }
+
     private fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
@@ -859,7 +1620,10 @@ class UpdaterTest {
     private data class FakeResponse(
         val statusCode: Int,
         val body: ByteArray = ByteArray(0),
-        val headers: Map<String, String> = emptyMap()
+        val headers: Map<String, String> = emptyMap(),
+        val contentLength: Long = -1L,
+        val inputStreamFactory: (() -> InputStream)? = null,
+        val onDisconnect: (() -> Unit)? = null,
     )
 
     private class FakeHttpURLConnection(
@@ -867,12 +1631,15 @@ class UpdaterTest {
         private val response: FakeResponse
     ) : HttpURLConnection(url) {
         override fun connect() = Unit
-        override fun disconnect() = Unit
+        override fun disconnect() {
+            response.onDisconnect?.invoke()
+        }
         override fun usingProxy(): Boolean = false
         override fun getResponseCode(): Int = response.statusCode
         override fun getHeaderField(name: String?): String? = name?.let(response.headers::get)
-        override fun getInputStream(): InputStream = ByteArrayInputStream(response.body)
-        override fun getContentLengthLong(): Long = -1L
+        override fun getInputStream(): InputStream =
+            response.inputStreamFactory?.invoke() ?: ByteArrayInputStream(response.body)
+        override fun getContentLengthLong(): Long = response.contentLength
     }
 
     private class CapturingContext(base: Context) : ContextWrapper(base) {

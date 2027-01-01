@@ -36,7 +36,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -86,9 +85,11 @@ import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.playback.ExoDownloadService
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.ui.component.DraggableScrollbar
-import com.metrolist.music.ui.component.EmptyPlaceholder
 import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.component.LocalMenuState
+import com.metrolist.music.ui.component.SargamEmptyState
+import com.metrolist.music.ui.component.SargamTopAppBar
+import com.metrolist.music.ui.component.SargamTopBarIconButton
 import com.metrolist.music.ui.component.SongListItem
 import com.metrolist.music.ui.component.SortHeader
 import com.metrolist.music.ui.menu.CachePlaylistMenu
@@ -198,20 +199,20 @@ fun CachePlaylistScreen(
         ) {
             if (filteredSongs.isEmpty() && !isSearching) {
                 item(key = "empty_placeholder") {
-                    EmptyPlaceholder(
+                    SargamEmptyState(
                         icon = R.drawable.music_note,
-                        text = stringResource(R.string.playlist_is_empty),
-                        modifier = Modifier.animateItem()
+                        title = stringResource(R.string.playlist_is_empty),
+                        modifier = Modifier.animateItem(),
                     )
                 }
             }
 
             if (filteredSongs.isEmpty() && isSearching) {
                 item(key = "no_results") {
-                    EmptyPlaceholder(
+                    SargamEmptyState(
                         icon = R.drawable.search,
-                        text = stringResource(R.string.no_results_found),
-                        modifier = Modifier.animateItem()
+                        title = stringResource(R.string.no_results_found),
+                        modifier = Modifier.animateItem(),
                     )
                 }
             } else {
@@ -352,7 +353,7 @@ fun CachePlaylistScreen(
             headerItems = 2
         )
 
-        TopAppBar(
+        SargamTopAppBar(
             title = {
                 when {
                     inSelectMode -> {
@@ -395,30 +396,33 @@ fun CachePlaylistScreen(
                 }
             },
             navigationIcon = {
-                IconButton(onClick = {
-                    when {
-                        isSearching -> {
-                            isSearching = false
-                            query = TextFieldValue()
-                            focusManager.clearFocus()
+                SargamTopBarIconButton(
+                    onClick = {
+                        when {
+                            isSearching -> {
+                                isSearching = false
+                                query = TextFieldValue()
+                                focusManager.clearFocus()
+                            }
+                            inSelectMode -> {
+                                onExitSelectionMode()
+                            }
+                            else -> {
+                                navController.navigateUp()
+                            }
                         }
-                        inSelectMode -> {
-                            onExitSelectionMode()
+                    },
+                    onLongClick = {
+                        if (!isSearching && !inSelectMode) {
+                            navController.backToMain()
                         }
-                        else -> {
-                            navController.navigateUp()
-                        }
-                    }
-                }, onLongClick = {
-                    if (!isSearching && !inSelectMode) {
-                        navController.backToMain()
-                    }
-                }) {
+                    },
+                ) {
                     Icon(
                         painter = painterResource(
                             if (inSelectMode) R.drawable.close else R.drawable.arrow_back
                         ),
-                        contentDescription = null
+                        contentDescription = stringResource(if (inSelectMode) R.string.close else R.string.cd_back),
                     )
                 }
             },
@@ -435,7 +439,7 @@ fun CachePlaylistScreen(
                             }
                         }
                     )
-                    IconButton(
+                    SargamTopBarIconButton(
                         enabled = selection.isNotEmpty(),
                         onClick = {
                             menuState.show {
@@ -449,14 +453,14 @@ fun CachePlaylistScreen(
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.more_vert),
-                            contentDescription = null
+                            contentDescription = stringResource(R.string.more_options),
                         )
                     }
                 } else if (!isSearching) {
-                    IconButton(onClick = { isSearching = true }) {
+                    SargamTopBarIconButton(onClick = { isSearching = true }) {
                         Icon(
                             painter = painterResource(R.drawable.search),
-                            contentDescription = null
+                            contentDescription = stringResource(R.string.search),
                         )
                     }
                 }

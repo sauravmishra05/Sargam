@@ -396,11 +396,7 @@ fun ShowMediaInfo(videoId: String) {
                     }
 
                     val infoRows: List<MediaInfoRow> = if (isLocalTrack) {
-                        val volumePercent = if (playerConnection != null) {
-                            (playerConnection.player.volume * 100).toInt()
-                        } else {
-                            null
-                        }
+                        val volumePercent = resolvePlayerVolumePercent(playerConnection?.getPlayerOrNull()?.volume)
                         val formattedFileSize = currentFormat?.contentLength?.takeIf { it > 0 }?.let {
                             Formatter.formatShortFileSize(context, it)
                         }
@@ -475,7 +471,7 @@ fun ShowMediaInfo(videoId: String) {
                             add(
                                 MediaInfoRow(
                                     stringResource(R.string.volume),
-                                    if (playerConnection != null) "${(playerConnection.player.volume * 100).toInt()}%" else null,
+                                    resolvePlayerVolumePercent(playerConnection?.getPlayerOrNull()?.volume)?.let { "$it%" },
                                     R.drawable.volume_mute,
                                 ),
                             )
@@ -625,3 +621,6 @@ fun ShowMediaInfo(videoId: String) {
         }
     }
 }
+
+internal fun resolvePlayerVolumePercent(volume: Float?): Int? =
+    volume?.let { (it * 100).toInt().coerceIn(0, 100) }

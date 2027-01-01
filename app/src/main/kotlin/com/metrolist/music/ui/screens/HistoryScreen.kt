@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -29,7 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.TopAppBar
+import com.metrolist.music.ui.component.SargamTopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -56,6 +55,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.util.fastForEachReversed
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.navigation.NavController
+import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.utils.parseCookieString
 import com.metrolist.music.LocalDatabase
 import com.metrolist.music.LocalPlayerAwareWindowInsets
@@ -63,6 +63,7 @@ import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
 import com.metrolist.music.constants.HistorySource
 import com.metrolist.music.constants.InnerTubeCookieKey
+import com.metrolist.music.db.entities.EventWithSong
 import com.metrolist.music.extensions.metadata
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.models.toMediaMetadata
@@ -244,8 +245,8 @@ fun HistoryScreen(
             }
 
             if (historySource == HistorySource.REMOTE && isLoggedIn) {
-                filteredRemoteContent?.forEach { section ->
-                    stickyHeader {
+                filteredRemoteContent?.forEachIndexed { sectionIndex, section ->
+                    stickyHeader(key = "remote_header_${sectionIndex}_${section.title}") {
                         NavigationTitle(
                             title = section.title,
                             modifier =
@@ -255,10 +256,13 @@ fun HistoryScreen(
                         )
                     }
 
-                    items(
+                    val remoteKeys =
+                        buildUniqueRemoteHistoryKeys(sectionIndex, section.title, section.songs)
+
+                    itemsIndexed(
                         items = section.songs,
-                        key = { "${section.title}_${it.id}_${section.songs.indexOf(it)}" },
-                    ) { song ->
+                        key = { index, _ -> remoteKeys[index] },
+                    ) { _, song ->
                         YouTubeListItem(
                             item = song,
                             isActive = song.id == mediaMetadata?.id,
@@ -313,7 +317,8 @@ fun HistoryScreen(
                 }
             } else {
                 filteredEvents.forEach { (dateAgo, dateEvents) ->
-                    stickyHeader {
+                    val sectionKey = dateAgoKey(dateAgo)
+                    stickyHeader(key = "local_header_$sectionKey") {
                         NavigationTitle(
                             title = dateAgoToString(dateAgo),
                             modifier =
@@ -323,9 +328,11 @@ fun HistoryScreen(
                         )
                     }
 
+                    val localKeys = buildUniqueLocalHistoryKeys(sectionKey, dateEvents)
+
                     itemsIndexed(
                         items = dateEvents,
-                        key = { index, event -> "${dateAgo}_${event.event.id}_$index" },
+                        key = { index, _ -> localKeys[index] },
                     ) { index, event ->
                         val onCheckedChange: (Boolean) -> Unit = {
                             if (it) {
@@ -433,7 +440,7 @@ fun HistoryScreen(
         )
     }
 
-    TopAppBar(
+    SargamTopAppBar(
         title = {
             if (inSelectMode) {
                 Text(pluralStringResource(R.plurals.n_selected, selection.size, selection.size))
@@ -472,7 +479,7 @@ fun HistoryScreen(
                 IconButton(onClick = onExitSelectionMode) {
                     Icon(
                         painter = painterResource(R.drawable.close),
-                        contentDescription = null,
+                        contentDescription = stringResource(R.string.close),
                     )
                 }
             } else {
@@ -493,7 +500,7 @@ fun HistoryScreen(
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.arrow_back),
-                        contentDescription = null,
+                        contentDescription = stringResource(R.string.cd_back),
                     )
                 }
             }
@@ -548,4 +555,40 @@ fun HistoryScreen(
             }
         },
     )
+}
+
+internal fun dateAgoKey(dateAgo: DateAgo): String =
+    when (dateAgo) {
+        DateAgo.Today -> "today"
+        DateAgo.Yesterday -> "yesterday"
+        DateAgo.ThisWeek -> "this_week"
+        DateAgo.LastWeek -> "last_week"
+        is DateAgo.Other -> "other_${dateAgo.date}"
+    }
+
+internal fun buildUniqueRemoteHistoryKeys(
+    sectionIndex: Int,
+    sectionTitle: String,
+    songs: List<SongItem>,
+): List<String> {
+    val seenCounts = HashMap<String, Int>(songs.size)
+    return songs.map { song ->
+        val baseId = song.id.ifBlank { "blank" }
+        val occurrence = seenCounts[baseId] ?: 0
+        seenCounts[baseId] = occurrence + 1
+        "remote_${sectionIndex}_${sectionTitle}_${baseId}_$occurrence"
+    }
+}
+
+internal fun buildUniqueLocalHistoryKeys(
+    sectionKey: String,
+    events: List<EventWithSong>,
+): List<String> {
+    val seenCounts = HashMap<String, Int>(events.size)
+    return events.map { event ->
+        val baseId = "${event.event.id}_${event.song.id}"
+        val occurrence = seenCounts[baseId] ?: 0
+        seenCounts[baseId] = occurrence + 1
+        "local_${sectionKey}_${baseId}_$occurrence"
+    }
 }

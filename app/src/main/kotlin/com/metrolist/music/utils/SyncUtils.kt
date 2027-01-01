@@ -170,7 +170,7 @@ class SyncUtils @Inject constructor(
             }
 
         syncScope.launch {
-            val loaded = context.dataStore.get(LastFullSyncKey, 0L)
+            val loaded = context.dataStore.getSuspend(LastFullSyncKey, 0L)
             cachedLastSyncEpoch = maxOf(cachedLastSyncEpoch, loaded)
         }
 
@@ -281,7 +281,7 @@ class SyncUtils @Inject constructor(
     private suspend fun isLoggedIn(): Boolean {
         return try {
             val cookie = context.dataStore.data
-                .map { it[InnerTubeCookieKey] }
+                .map { it.getSensitive(InnerTubeCookieKey) }
                 .first()
             cookie?.let { "SAPISID" in parseCookieString(it) } ?: false
         } catch (e: Exception) {
@@ -342,7 +342,7 @@ class SyncUtils @Inject constructor(
                 return@launch
             }
 
-            val lastSync = context.dataStore.get(LastFullSyncKey, 0L)
+            val lastSync = context.dataStore.getSuspend(LastFullSyncKey, 0L)
             val effectiveLastSync = maxOf(lastSync, cachedLastSyncEpoch)
             val currentTime = LocalDateTime.now().toEpochSecond(ZoneOffset.UTC)
             if (effectiveLastSync > 0 && (currentTime - effectiveLastSync) < SYNC_COOLDOWN) {
@@ -634,25 +634,29 @@ class SyncUtils @Inject constructor(
     }
 
     private suspend fun executeLikeSong(s: SongEntity) = withContext(Dispatchers.IO) {
-        if (!isLoggedIn()) {
-            Timber.w("Skipping likeSong - user not logged in")
-            return@withContext
+        if (isLoggedIn()) {
+            withRetry {
+                YouTube.likeVideo(s.id, s.liked)
+            }.onFailure { e ->
+                Timber.e(e, "Failed to like song on YouTube: ${s.id}")
+            }
+        } else {
+            Timber.d("Skipping YouTube likeSong - user not logged in")
         }
 
-        withRetry {
-            YouTube.likeVideo(s.id, s.liked)
-        }.onFailure { e ->
-            Timber.e(e, "Failed to like song on YouTube: ${s.id}")
-        }
-
-        if (lastfmSendLikes) {
+        if (lastfmSendLikes && LastFM.isInitialized() && !LastFM.sessionKey.isNullOrBlank()) {
             try {
                 val dbSong = database.song(s.id).firstOrNull()
-                LastFM.setLoveStatus(
-                    artist = dbSong?.artists?.joinToString { a -> a.name } ?: "",
-                    track = s.title,
-                    love = s.liked
-                )
+                val artist = dbSong?.artists?.joinToString { a -> a.name }.orEmpty()
+                if (artist.isNotBlank() && s.title.isNotBlank()) {
+                    LastFM.setLoveStatus(
+                        artist = artist,
+                        track = s.title,
+                        love = s.liked,
+                    ).onFailure { e ->
+                        Timber.w(e, "Failed to update LastFM love status")
+                    }
+                }
             } catch (e: Exception) {
                 Timber.e(e, "Failed to update LastFM love status")
             }

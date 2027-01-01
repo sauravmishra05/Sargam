@@ -278,7 +278,10 @@ fun CommunityPlaylistCard(
         }
     }
 
-    val dbPlaylist by database.playlistByBrowseId(item.playlist.id).collectAsStateWithLifecycle(initialValue = null)
+    val dbPlaylistFlow = remember(item.playlist.id, database) {
+        database.playlistByBrowseId(item.playlist.id)
+    }
+    val dbPlaylist by dbPlaylistFlow.collectAsStateWithLifecycle(initialValue = null)
     val isBookmarked = dbPlaylist?.playlist?.bookmarkedAt != null
     val andString = stringResource(R.string.and)
     val authorText = remember(item.playlist.author?.name) {
@@ -596,7 +599,10 @@ fun DailyDiscoverCard(
     val density = LocalDensity.current
     val overlayThresholdPx = remember(density) { with(density) { 200.dp.toPx() } }
     val database = LocalDatabase.current
-    val playCount by database.getLifetimePlayCount(dailyDiscover.recommendation.id).collectAsStateWithLifecycle(initialValue = 0)
+    val playCountFlow = remember(dailyDiscover.recommendation.id, database) {
+        database.getLifetimePlayCount(dailyDiscover.recommendation.id)
+    }
+    val playCount by playCountFlow.collectAsStateWithLifecycle(initialValue = 0)
     val menuState = LocalMenuState.current
     val haptic = LocalHapticFeedback.current
 
@@ -767,17 +773,19 @@ fun HomeScreen(
 
     val accountName by viewModel.accountName.collectAsStateWithLifecycle()
     val accountNamePref by rememberPreference(AccountNameKey, "")
-    val effectiveName = remember(accountName, accountNamePref) {
-        accountName.takeIf { it.isNotBlank() && it != "Guest" }
+    val appDisplayName = stringResource(R.string.app_name)
+    val effectiveName = remember(accountName, accountNamePref, appDisplayName) {
+        accountName.takeIf { it.isNotBlank() && it != appDisplayName }
             ?: accountNamePref.takeIf { it.isNotBlank() }
-            ?: "Guest"
+            ?: accountName.takeIf { it.isNotBlank() }
+            ?: appDisplayName
     }
     val accountImageUrl by viewModel.accountImageUrl.collectAsStateWithLifecycle()
     val userPromptedForName by viewModel.userPromptedForName.collectAsStateWithLifecycle()
     var showNameDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(userPromptedForName, effectiveName) {
-        if (!userPromptedForName && (effectiveName == "Guest" || effectiveName.isBlank())) {
+        if (!userPromptedForName && effectiveName.isBlank()) {
             showNameDialog = true
         }
     }
@@ -1181,6 +1189,75 @@ fun HomeScreen(
                     }
                 }
 
+                item(key = "explore_charts_quick_entry", contentType = "explore_charts_quick_entry") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Card(
+                            modifier = Modifier
+                                .weight(1f)
+                                .pressScaleEffect(targetScale = 0.96f) { navController.navigate("explore") },
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.explore_outlined),
+                                    contentDescription = null,
+                                    tint = SargamEmeraldAccent,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = stringResource(R.string.explore),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+
+                        Card(
+                            modifier = Modifier
+                                .weight(1f)
+                                .pressScaleEffect(targetScale = 0.96f) { navController.navigate("charts_screen") },
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.trending_up),
+                                    contentDescription = null,
+                                    tint = SargamEmeraldAccent,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = stringResource(R.string.charts),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                }
+
                 if (isLoading && homePage?.chips.isNullOrEmpty()) {
                     item(key = "chips_shimmer", contentType = "chips_shimmer") {
                         ShimmerHost(showGradient = false) {
@@ -1391,7 +1468,7 @@ fun HomeScreen(
 
                                                     endpoint.params != null -> {
                                                         navController.navigate(
-                                                            "youtube_browse/${endpoint.browseId}?params=${endpoint.params}",
+                                                            youtubeBrowseRoute(endpoint.browseId, endpoint.params),
                                                         )
                                                     }
 
@@ -1504,6 +1581,7 @@ fun HomeScreen(
                                             state = pagerState,
                                             contentPadding = PaddingValues(horizontal = 16.dp),
                                             pageSpacing = 16.dp,
+                                            beyondViewportPageCount = 0,
                                             modifier =
                                                 Modifier
                                                     .fillMaxWidth()
@@ -2371,7 +2449,7 @@ fun HomeScreen(
 
                                                         endpoint.params != null -> {
                                                             navController.navigate(
-                                                                "youtube_browse/${endpoint.browseId}?params=${endpoint.params}",
+                                                                youtubeBrowseRoute(endpoint.browseId, endpoint.params),
                                                             )
                                                         }
 
@@ -2547,7 +2625,7 @@ fun HomeScreen(
                                                 title = it.title,
                                                 onClick = {
                                                     navController.navigate(
-                                                        "youtube_browse/${it.endpoint.browseId}?params=${it.endpoint.params}",
+                                                        youtubeBrowseRoute(it.endpoint.browseId, it.endpoint.params),
                                                     )
                                                 },
                                                 modifier =
@@ -2738,7 +2816,7 @@ fun HomeScreen(
         NameInputDialog(
             currentName = effectiveName,
             onDismiss = {
-                viewModel.saveCustomName(effectiveName.takeIf { it != "Guest" }.orEmpty())
+                viewModel.saveCustomName(effectiveName.takeIf { it != appDisplayName }.orEmpty())
                 showNameDialog = false
             },
             onSaveName = { newName ->
@@ -2764,7 +2842,7 @@ private fun GreetingHeader(
         }
     }
     val greetingText = stringResource(greetingResId)
-    val displayName = name.ifBlank { "Guest" }
+    val displayName = name.ifBlank { stringResource(R.string.app_name) }
 
     Card(
         modifier = Modifier
@@ -3196,7 +3274,8 @@ private fun NameInputDialog(
     onDismiss: () -> Unit,
     onSaveName: (String) -> Unit
 ) {
-    var nameInput by remember { mutableStateOf(currentName.takeIf { it != "Guest" }.orEmpty()) }
+    val appName = stringResource(R.string.app_name)
+    var nameInput by remember { mutableStateOf(currentName.takeIf { it != appName }.orEmpty()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,

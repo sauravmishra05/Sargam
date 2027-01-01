@@ -29,6 +29,30 @@ object VoiceSearchMatcher {
         return ranks.firstOrNull { it.score >= STRONG_MATCH_THRESHOLD }?.song
     }
 
+    /**
+     * Resolves the best candidate for a voice query when an exact or strong title match may not
+     * exist (for example, artist-only queries like "Queen" or album/mood queries where candidates
+     * were already returned by search). Never returns an item outside [candidates].
+     */
+    fun findBestOrFallback(query: String, candidates: List<Song>): Song? {
+        if (candidates.isEmpty()) return null
+        val queryLower = query.lowercase().trim()
+        val queryTokens = tokenize(queryLower)
+        if (queryTokens.isEmpty()) return null
+
+        findBest(query, candidates)?.let { return it }
+
+        val ranked = rankAll(query, candidates)
+        ranked.firstOrNull { it.score > 0.0 }?.let { return it.song }
+
+        val artistOrAlbumMatch = candidates.firstOrNull { song ->
+            val artistTokens = song.artists.flatMap { tokenize(it.name) }.toSet()
+            val albumTokens = song.album?.title?.let(::tokenize).orEmpty()
+            queryTokens.any { token -> token in artistTokens || token in albumTokens }
+        }
+        return artistOrAlbumMatch ?: candidates.firstOrNull()
+    }
+
     private fun scoreCandidate(
         song: Song,
         queryLower: String,

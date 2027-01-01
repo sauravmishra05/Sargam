@@ -8,20 +8,31 @@ package com.metrolist.music.utils
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.StatFs
 import androidx.core.content.FileProvider
 import com.metrolist.music.BuildConfig
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsText
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
 import java.security.MessageDigest
@@ -29,8 +40,46 @@ import timber.log.Timber
 
 internal data class ApkIdentity(
     val packageName: String,
-    val signerCertificateSha256: List<String>
+    val signerCertificateSha256: List<String>,
+    val isDebuggable: Boolean = false
 )
+
+data class UpdateManifest(
+    val versionCode: Int,
+    val versionName: String,
+    val packageName: String,
+    val apkUrl: String,
+    val sha256: String,
+    val releaseNotes: String,
+    val forceUpdate: Boolean = false
+)
+
+enum class UpdateFailureReason {
+    INVALID_URL,
+    INVALID_CHECKSUM,
+    NETWORK_OR_HTTP_ERROR,
+    TIMEOUT,
+    INSUFFICIENT_STORAGE,
+    CANCELLED,
+    DOWNLOAD_ALREADY_IN_PROGRESS,
+    CHECKSUM_MISMATCH,
+    IDENTITY_MISMATCH,
+    NO_COMPATIBLE_ASSET,
+    INSTALLER_ERROR
+}
+
+sealed interface DownloadResult {
+    data class Success(val file: File) : DownloadResult
+    data class Failure(val reason: UpdateFailureReason, val message: String) : DownloadResult
+}
+
+internal enum class ExplicitInstallOutcome {
+    LAUNCHED,
+    NOT_DOWNLOADED,
+    PERMISSION_REQUIRED,
+    VERIFICATION_FAILED,
+    INSTALLER_LAUNCH_FAILED,
+}
 
 data class ReleaseInfo(
     val tagName: String,
@@ -99,6 +148,77 @@ object Updater {
 
     @set:androidx.annotation.VisibleForTesting
     internal var apkIdentityReader: (Context, File) -> ApkIdentity? = ::readApkIdentity
+
+    @set:androidx.annotation.VisibleForTesting
+    internal var apkUriProvider: (Context, File) -> Uri = { context, apkFile ->
+        FileProvider.getUriForFile(
+            context,
+            "${BuildConfig.APPLICATION_ID}.provider",
+            apkFile
+        )
+    }
+
+    @set:androidx.annotation.VisibleForTesting
+    internal var availableStorageBytesProvider: (File) -> Long = { dir ->
+        try {
+            val statFsAvailable = StatFs(dir.absolutePath).availableBytes
+            if (statFsAvailable > 0L) statFsAvailable else dir.usableSpace
+        } catch (e: Exception) {
+            Timber.tag("Updater").w(e, "Failed to query available storage for ${dir.absolutePath}")
+            dir.usableSpace.takeIf { it > 0L } ?: Long.MAX_VALUE
+        }
+    }
+
+    @set:androidx.annotation.VisibleForTesting
+    internal var progressDispatcher: CoroutineDispatcher = Dispatchers.Main
+
+    private val downloadStateLock = Any()
+
+    @Volatile
+    private var downloadActive = false
+
+    @Volatile
+    private var cancelRequested = false
+
+    @Volatile
+    private var activeDownloadConnection: HttpURLConnection? = null
+
+    private class DownloadCancelledException : Exception()
+
+    fun isDownloadInProgress(): Boolean = downloadActive
+
+    fun cancelActiveDownload(): Boolean {
+        val connectionToDisconnect: HttpURLConnection?
+        synchronized(downloadStateLock) {
+            if (!downloadActive) return false
+            cancelRequested = true
+            connectionToDisconnect = activeDownloadConnection
+        }
+        runCatching { connectionToDisconnect?.disconnect() }
+        return true
+    }
+
+    private fun checkDownloadCancelled() {
+        if (cancelRequested) {
+            throw DownloadCancelledException()
+        }
+    }
+
+    private fun isInsufficientStorageError(error: Throwable): Boolean {
+        var current: Throwable? = error
+        while (current != null) {
+            val msg = current.message.orEmpty().lowercase(java.util.Locale.US)
+            if (msg.contains("enospc") ||
+                msg.contains("no space left") ||
+                msg.contains("insufficient storage") ||
+                msg.contains("disk full")
+            ) {
+                return true
+            }
+            current = current.cause
+        }
+        return false
+    }
 
     /**
      * Extracts a clean semantic version string from tag_name or release_name.
@@ -177,7 +297,12 @@ object Updater {
         "app-universal-with-Google-Cast.apk"
     )
 
+    private fun isDebugApkReference(nameOrUrl: String): Boolean {
+        return nameOrUrl.contains("debug", ignoreCase = true)
+    }
+
     private fun isOfficialSargamAssetUrl(urlStr: String, expectedAssetName: String? = null): Boolean {
+        if (isDebugApkReference(urlStr)) return false
         val uri = try {
             URI(urlStr)
         } catch (_: Exception) {
@@ -202,6 +327,52 @@ object Updater {
             return false
         }
         return expectedAssetName == null || parts[5] == expectedAssetName
+    }
+
+    fun parseUpdateManifest(rawJson: String): Result<UpdateManifest> = runCatching {
+        val json = JSONObject(rawJson)
+
+        val versionCode = json.optInt("versionCode", -1)
+        require(versionCode > 0) { "Manifest versionCode must be a positive integer" }
+
+        val versionName = json.optString("versionName", "").trim()
+        require(versionName.isNotBlank() && versionName.matches(Regex("""\d+(\.\d+)+.*"""))) {
+            "Manifest versionName is missing or invalid"
+        }
+
+        val packageName = json.optString("packageName", "").trim()
+        require(packageName == TRUSTED_PACKAGE_NAME) {
+            "Manifest packageName must match $TRUSTED_PACKAGE_NAME"
+        }
+
+        val apkUrl = json.optString("apkUrl", "").trim()
+        require(apkUrl.isNotBlank() && !isDebugApkReference(apkUrl) && isOfficialSargamAssetUrl(apkUrl)) {
+            "Manifest apkUrl must point to an official Sargam release APK"
+        }
+
+        val sha256 = extractSha256(json.optString("sha256", "")).lowercase(java.util.Locale.US)
+        require(sha256.length == 64) {
+            "Manifest sha256 must be a valid 64-character hex digest"
+        }
+
+        val notesArray = json.optJSONArray("releaseNotes")
+        val releaseNotes = if (notesArray != null) {
+            (0 until notesArray.length())
+                .mapNotNull { idx -> notesArray.optString(idx, "").trim().takeIf { it.isNotEmpty() } }
+                .joinToString("\n")
+        } else {
+            json.optString("releaseNotes", "").trim()
+        }
+
+        UpdateManifest(
+            versionCode = versionCode,
+            versionName = versionName,
+            packageName = packageName,
+            apkUrl = apkUrl,
+            sha256 = sha256,
+            releaseNotes = releaseNotes,
+            forceUpdate = json.optBoolean("forceUpdate", false)
+        )
     }
 
     private fun isTrustedReleaseRedirectUrl(urlStr: String): Boolean {
@@ -266,8 +437,8 @@ object Updater {
             val asset = assetsArray.optJSONObject(i) ?: continue
             val name = asset.optString("name", "")
             
-            // Skip non-APK files
-            if (!name.endsWith(".apk", ignoreCase = true)) continue
+            // Skip non-APK files or debug builds
+            if (!name.endsWith(".apk", ignoreCase = true) || isDebugApkReference(name)) continue
 
             if (name !in supportedApkNames) {
                 Timber.tag("Updater").w("Skipping unrecognized APK asset: $name")
@@ -469,6 +640,7 @@ object Updater {
         expectedSignerSha256: String
     ): Boolean =
         identity != null &&
+            !identity.isDebuggable &&
             identity.packageName == expectedPackageName &&
             identity.signerCertificateSha256.size == 1 &&
             identity.signerCertificateSha256.single().equals(expectedSignerSha256, ignoreCase = true)
@@ -492,7 +664,8 @@ object Updater {
             } ?: return null
 
             val signerCertificates = getCurrentSignerCertificates(packageInfo) ?: return null
-            createApkIdentity(packageInfo.packageName, signerCertificates)
+            val isDebuggable = ((packageInfo.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+            createApkIdentity(packageInfo.packageName, signerCertificates, isDebuggable)
         } catch (e: Exception) {
             Timber.tag("Updater").e(e, "Could not inspect downloaded APK identity")
             null
@@ -501,7 +674,8 @@ object Updater {
 
     internal fun createApkIdentity(
         packageName: String?,
-        signerCertificates: Array<android.content.pm.Signature>?
+        signerCertificates: Array<android.content.pm.Signature>?,
+        isDebuggable: Boolean = false
     ): ApkIdentity? {
         if (packageName.isNullOrBlank() || signerCertificates.isNullOrEmpty()) return null
         return ApkIdentity(
@@ -510,7 +684,8 @@ object Updater {
                 MessageDigest.getInstance("SHA-256")
                     .digest(signature.toByteArray())
                     .joinToString("") { "%02x".format(it) }
-            }
+            },
+            isDebuggable = isDebuggable
         )
     }
 
@@ -525,122 +700,333 @@ object Updater {
     internal fun verifyApkIdentity(context: Context, apkFile: File): Boolean =
         isTrustedApkIdentity(apkIdentityReader(context, apkFile))
 
-    suspend fun downloadAndVerifyApkWithProgress(
+    fun canRequestPackageInstalls(context: Context): Boolean =
+        context.packageManager.canRequestPackageInstalls()
+
+    suspend fun downloadAndVerifyApkDetailed(
         context: Context,
         downloadUrl: String,
         expectedSha256: String,
-        onProgress: (Float) -> Unit
-    ): File? = withContext(Dispatchers.IO) {
+        onProgress: (Float) -> Unit = {}
+    ): DownloadResult = withContext(Dispatchers.IO) {
+        synchronized(downloadStateLock) {
+            if (downloadActive) {
+                Timber.tag("Updater").w("Ignoring duplicate APK download request while another download is active")
+                return@withContext DownloadResult.Failure(
+                    UpdateFailureReason.DOWNLOAD_ALREADY_IN_PROGRESS,
+                    "An update download is already in progress"
+                )
+            }
+            downloadActive = true
+            cancelRequested = false
+            activeDownloadConnection = null
+        }
+
         val tempApkFile = File(context.cacheDir, "sargam_update_installer.apk")
-        if (tempApkFile.exists() && !tempApkFile.delete()) {
-            Timber.tag("Updater").e("Refusing download: Could not remove stale temporary APK")
-            return@withContext null
-        }
-
-        val digestHex = extractSha256(expectedSha256)
-        if (digestHex.length != 64) {
-            Timber.tag("Updater").e("Refusing download: Missing or invalid 64-char SHA-256 digest")
-            return@withContext null
-        }
-
-        if (!isOfficialSargamAssetUrl(downloadUrl)) {
-            Timber.tag("Updater").e("Refusing download: Invalid or unsafe URL: $downloadUrl")
-            return@withContext null
-        }
-
         var verified = false
         var connection: HttpURLConnection? = null
+        val completionHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                val connToDisconnect = synchronized(downloadStateLock) { activeDownloadConnection }
+                runCatching { connToDisconnect?.disconnect() }
+            }
+        }
+
         try {
+            checkDownloadCancelled()
+            currentCoroutineContext().ensureActive()
+
+            if (tempApkFile.parentFile?.exists() == false) {
+                tempApkFile.parentFile?.mkdirs()
+            }
+            if (tempApkFile.exists() && !tempApkFile.delete()) {
+                Timber.tag("Updater").e("Refusing download: Could not remove stale temporary APK")
+                return@withContext DownloadResult.Failure(
+                    UpdateFailureReason.NETWORK_OR_HTTP_ERROR,
+                    "Could not clear temporary update file"
+                )
+            }
+
+            val digestHex = extractSha256(expectedSha256)
+            if (digestHex.length != 64) {
+                Timber.tag("Updater").e("Refusing download: Missing or invalid 64-char SHA-256 digest")
+                return@withContext DownloadResult.Failure(
+                    UpdateFailureReason.INVALID_CHECKSUM,
+                    "Missing or invalid SHA-256 checksum"
+                )
+            }
+
+            if (!isOfficialSargamAssetUrl(downloadUrl)) {
+                Timber.tag("Updater").e("Refusing download: Invalid or unsafe URL: $downloadUrl")
+                return@withContext DownloadResult.Failure(
+                    UpdateFailureReason.INVALID_URL,
+                    "Untrusted or invalid update URL"
+                )
+            }
+
             var currentUrl = downloadUrl
             var redirects = 0
 
             while (true) {
+                checkDownloadCancelled()
+                currentCoroutineContext().ensureActive()
+
                 val url = URL(currentUrl)
-                connection = httpConnectionFactory(url)
-                connection.instanceFollowRedirects = false
-                connection.connectTimeout = 15000
-                connection.readTimeout = 30000
-                val statusCode = connection.responseCode
+                val nextConnection = httpConnectionFactory(url).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 15000
+                    readTimeout = 30000
+                }
+                var cancelledWhileConnecting = false
+                synchronized(downloadStateLock) {
+                    if (cancelRequested || !coroutineContext.isActive) {
+                        cancelledWhileConnecting = true
+                    } else {
+                        activeDownloadConnection = nextConnection
+                    }
+                }
+                if (cancelledWhileConnecting) {
+                    runCatching { nextConnection.disconnect() }
+                    checkDownloadCancelled()
+                    coroutineContext.ensureActive()
+                }
+                connection = nextConnection
+
+                val statusCode = nextConnection.responseCode
+                checkDownloadCancelled()
+                currentCoroutineContext().ensureActive()
 
                 if (statusCode in 300..399) {
-                    val locationHeader = connection.getHeaderField("Location") ?: run {
-                        connection.disconnect()
+                    val locationHeader = nextConnection.getHeaderField("Location") ?: run {
+                        synchronized(downloadStateLock) {
+                            if (activeDownloadConnection === nextConnection) {
+                                activeDownloadConnection = null
+                            }
+                        }
+                        nextConnection.disconnect()
                         Timber.tag("Updater").e("Redirect missing Location header")
-                        return@withContext null
+                        return@withContext DownloadResult.Failure(
+                            UpdateFailureReason.NETWORK_OR_HTTP_ERROR,
+                            "Redirect missing Location header"
+                        )
                     }
 
                     val nextUrl = try {
                         URL(URL(currentUrl), locationHeader).toString()
                     } catch (_: Exception) {
-                        connection.disconnect()
+                        synchronized(downloadStateLock) {
+                            if (activeDownloadConnection === nextConnection) {
+                                activeDownloadConnection = null
+                            }
+                        }
+                        nextConnection.disconnect()
                         Timber.tag("Updater").e("Invalid redirect Location header: $locationHeader")
-                        return@withContext null
+                        return@withContext DownloadResult.Failure(
+                            UpdateFailureReason.INVALID_URL,
+                            "Invalid redirect URL"
+                        )
                     }
 
-                    connection.disconnect()
+                    synchronized(downloadStateLock) {
+                        if (activeDownloadConnection === nextConnection) {
+                            activeDownloadConnection = null
+                        }
+                    }
+                    nextConnection.disconnect()
 
                     if (!isTrustedReleaseRedirectUrl(nextUrl)) {
                         Timber.tag("Updater").e("Refusing redirect to unsafe destination: $nextUrl")
-                        return@withContext null
+                        return@withContext DownloadResult.Failure(
+                            UpdateFailureReason.INVALID_URL,
+                            "Refused redirect to untrusted host"
+                        )
                     }
 
                     currentUrl = nextUrl
                     redirects++
                     if (redirects > 5) {
                         Timber.tag("Updater").e("Exceeded maximum allowed redirects (5)")
-                        return@withContext null
+                        return@withContext DownloadResult.Failure(
+                            UpdateFailureReason.NETWORK_OR_HTTP_ERROR,
+                            "Exceeded maximum redirect limit"
+                        )
                     }
                     continue
                 }
 
                 if (statusCode != HttpURLConnection.HTTP_OK) {
                     Timber.tag("Updater").e("Refusing download: Expected HTTP 200 but got $statusCode")
-                    return@withContext null
+                    return@withContext DownloadResult.Failure(
+                        UpdateFailureReason.NETWORK_OR_HTTP_ERROR,
+                        "Download failed with HTTP $statusCode"
+                    )
                 }
 
-                val contentLength = connection.contentLengthLong
+                val contentLength = nextConnection.contentLengthLong
+                val availableBytes = availableStorageBytesProvider(context.cacheDir)
+                if ((contentLength > 0L && availableBytes < contentLength) || availableBytes <= 0L) {
+                    Timber.tag("Updater").e(
+                        "Refusing download: insufficient storage (required=$contentLength, available=$availableBytes)"
+                    )
+                    return@withContext DownloadResult.Failure(
+                        UpdateFailureReason.INSUFFICIENT_STORAGE,
+                        "Insufficient storage space for update"
+                    )
+                }
+
                 var bytesDownloaded = 0L
-                connection.inputStream.use { input ->
+                var lastReportedPercent = -1
+                if (contentLength > 0L) {
+                    withContext(progressDispatcher) {
+                        onProgress(0f)
+                    }
+                    lastReportedPercent = 0
+                }
+
+                nextConnection.inputStream.use { input ->
                     tempApkFile.outputStream().use { output ->
                         val buffer = ByteArray(8192)
-                        var bytesRead: Int
-                        while (input.read(buffer).also { bytesRead = it } != -1) {
+                        while (true) {
+                            checkDownloadCancelled()
+                            currentCoroutineContext().ensureActive()
+                            val bytesRead = input.read(buffer)
+                            if (bytesRead == -1) break
+                            checkDownloadCancelled()
+                            currentCoroutineContext().ensureActive()
                             output.write(buffer, 0, bytesRead)
                             bytesDownloaded += bytesRead
-                            if (contentLength > 0) {
+                            if (contentLength > 0L) {
                                 val progress = (bytesDownloaded.toFloat() / contentLength.toFloat()).coerceIn(0f, 1f)
-                                withContext(Dispatchers.Main) {
-                                    onProgress(progress)
+                                val currentPercent = (progress * 100f).toInt().coerceIn(0, 100)
+                                if (currentPercent != lastReportedPercent) {
+                                    lastReportedPercent = currentPercent
+                                    withContext(progressDispatcher) {
+                                        onProgress(progress)
+                                    }
                                 }
                             }
                         }
+                        output.flush()
                     }
+                }
+
+                checkDownloadCancelled()
+                currentCoroutineContext().ensureActive()
+
+                if (contentLength > 0L && bytesDownloaded < contentLength) {
+                    Timber.tag("Updater").e("Download ended prematurely ($bytesDownloaded / $contentLength bytes)")
+                    return@withContext DownloadResult.Failure(
+                        UpdateFailureReason.NETWORK_OR_HTTP_ERROR,
+                        "Download interrupted before completion"
+                    )
                 }
 
                 if (!verifySha256(tempApkFile, digestHex)) {
                     Timber.tag("Updater").e("Mandatory SHA-256 digest mismatch. Deleting temporary download.")
-                    return@withContext null
+                    return@withContext DownloadResult.Failure(
+                        UpdateFailureReason.CHECKSUM_MISMATCH,
+                        "Downloaded APK checksum mismatch"
+                    )
                 }
 
                 if (!verifyApkIdentity(context, tempApkFile)) {
                     Timber.tag("Updater").e("Refusing APK with unexpected package name or signing certificate")
-                    return@withContext null
+                    return@withContext DownloadResult.Failure(
+                        UpdateFailureReason.IDENTITY_MISMATCH,
+                        "Downloaded APK failed package or signing verification"
+                    )
                 }
 
+                checkDownloadCancelled()
+                currentCoroutineContext().ensureActive()
                 verified = true
-                return@withContext tempApkFile
+                return@withContext DownloadResult.Success(tempApkFile)
             }
-            null
+            @Suppress("UNREACHABLE_CODE")
+            DownloadResult.Failure(UpdateFailureReason.NETWORK_OR_HTTP_ERROR, "Unexpected download termination")
+        } catch (e: CancellationException) {
+            if (cancelRequested) {
+                Timber.tag("Updater").i("APK download cancelled")
+                DownloadResult.Failure(UpdateFailureReason.CANCELLED, "Update download cancelled")
+            } else {
+                throw e
+            }
+        } catch (e: DownloadCancelledException) {
+            if (cancelRequested) {
+                Timber.tag("Updater").i("APK download cancelled")
+                DownloadResult.Failure(UpdateFailureReason.CANCELLED, "Update download cancelled")
+            } else {
+                throw CancellationException("APK download coroutine cancelled", e)
+            }
+        } catch (e: SocketTimeoutException) {
+            if (cancelRequested) {
+                Timber.tag("Updater").i("APK download cancelled")
+                DownloadResult.Failure(UpdateFailureReason.CANCELLED, "Update download cancelled")
+            } else if (!currentCoroutineContext().isActive) {
+                throw CancellationException("APK download cancelled", e)
+            } else {
+                Timber.tag("Updater").e(e, "APK download timed out")
+                DownloadResult.Failure(UpdateFailureReason.TIMEOUT, e.message ?: "APK download timed out")
+            }
+        } catch (e: InterruptedIOException) {
+            if (cancelRequested) {
+                Timber.tag("Updater").i("APK download cancelled")
+                DownloadResult.Failure(UpdateFailureReason.CANCELLED, "Update download cancelled")
+            } else if (!currentCoroutineContext().isActive) {
+                throw CancellationException("APK download cancelled", e)
+            } else if (e.message?.contains("timeout", ignoreCase = true) == true) {
+                Timber.tag("Updater").e(e, "APK download timed out")
+                DownloadResult.Failure(UpdateFailureReason.TIMEOUT, e.message ?: "APK download timed out")
+            } else {
+                Timber.tag("Updater").e(e, "APK download interrupted")
+                DownloadResult.Failure(UpdateFailureReason.NETWORK_OR_HTTP_ERROR, e.message ?: "APK download interrupted")
+            }
+        } catch (e: IOException) {
+            if (cancelRequested) {
+                Timber.tag("Updater").i("APK download cancelled")
+                DownloadResult.Failure(UpdateFailureReason.CANCELLED, "Update download cancelled")
+            } else if (!currentCoroutineContext().isActive) {
+                throw CancellationException("APK download cancelled", e)
+            } else if (isInsufficientStorageError(e)) {
+                Timber.tag("Updater").e(e, "Insufficient storage during APK download")
+                DownloadResult.Failure(UpdateFailureReason.INSUFFICIENT_STORAGE, e.message ?: "Insufficient storage space")
+            } else {
+                Timber.tag("Updater").e(e, "APK download or verification failed")
+                DownloadResult.Failure(UpdateFailureReason.NETWORK_OR_HTTP_ERROR, e.message ?: "APK download failed")
+            }
         } catch (e: Exception) {
-            Timber.tag("Updater").e(e, "APK download or verification failed")
-            null
+            if (cancelRequested) {
+                Timber.tag("Updater").i("APK download cancelled")
+                DownloadResult.Failure(UpdateFailureReason.CANCELLED, "Update download cancelled")
+            } else if (!currentCoroutineContext().isActive) {
+                throw CancellationException("APK download cancelled", e)
+            } else {
+                Timber.tag("Updater").e(e, "APK download or verification failed")
+                DownloadResult.Failure(
+                    UpdateFailureReason.NETWORK_OR_HTTP_ERROR,
+                    e.message ?: "APK download failed"
+                )
+            }
         } finally {
-            connection?.disconnect()
+            completionHandle?.dispose()
+            synchronized(downloadStateLock) {
+                activeDownloadConnection = null
+                cancelRequested = false
+                downloadActive = false
+            }
+            runCatching { connection?.disconnect() }
             if (!verified && tempApkFile.exists() && !tempApkFile.delete()) {
                 Timber.tag("Updater").e("Failed to delete unverified temporary APK")
             }
         }
     }
+
+    suspend fun downloadAndVerifyApkWithProgress(
+        context: Context,
+        downloadUrl: String,
+        expectedSha256: String,
+        onProgress: (Float) -> Unit
+    ): File? = (downloadAndVerifyApkDetailed(context, downloadUrl, expectedSha256, onProgress) as? DownloadResult.Success)?.file
 
     suspend fun downloadAndVerifyApk(
         context: Context,
@@ -649,6 +1035,10 @@ object Updater {
     ): File? = downloadAndVerifyApkWithProgress(context, downloadUrl, expectedSha256) { }
 
     fun launchApkInstaller(context: Context, apkFile: File, expectedSha256: String): Boolean {
+        if (isDownloadInProgress()) {
+            Timber.tag("Updater").w("Refusing to launch installer while an APK download is in progress")
+            return false
+        }
         if (!verifySha256(apkFile, expectedSha256) || !verifyApkIdentity(context, apkFile)) {
             Timber.tag("Updater").e("Refusing to launch installer for an APK that failed identity or checksum verification")
             if (apkFile.exists() && !apkFile.delete()) {
@@ -659,11 +1049,7 @@ object Updater {
 
         try {
             Timber.tag("Updater").i("Launching PackageInstaller for APK: ${apkFile.absolutePath} (size: ${apkFile.length()} bytes)")
-            val uri: Uri = FileProvider.getUriForFile(
-                context,
-                "${BuildConfig.APPLICATION_ID}.provider",
-                apkFile
-            )
+            val uri: Uri = apkUriProvider(context, apkFile)
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "application/vnd.android.package-archive")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -677,22 +1063,26 @@ object Updater {
         }
     }
 
+    internal fun tryInstallVerifiedUpdate(
+        context: Context,
+        apkFile: File?,
+        expectedSha256: String,
+        canInstallChecker: (Context) -> Boolean = ::canRequestPackageInstalls,
+        installerLauncher: (Context, File, String) -> Boolean = ::launchApkInstaller,
+    ): ExplicitInstallOutcome {
+        if (apkFile == null || !apkFile.exists()) return ExplicitInstallOutcome.NOT_DOWNLOADED
+        if (!canInstallChecker(context)) return ExplicitInstallOutcome.PERMISSION_REQUIRED
+        val launched = installerLauncher(context, apkFile, expectedSha256)
+        return when {
+            launched -> ExplicitInstallOutcome.LAUNCHED
+            !apkFile.exists() -> ExplicitInstallOutcome.VERIFICATION_FAILED
+            else -> ExplicitInstallOutcome.INSTALLER_LAUNCH_FAILED
+        }
+    }
+
     fun getReleaseAssetForCurrentVariant(releaseInfo: ReleaseInfo): ReleaseAsset? {
         val (currentArch, currentVariant) = getCurrentAppVariant()
         return releaseInfo.assets.find { it.architecture == currentArch && it.variant == currentVariant }
-    }
-
-    suspend fun downloadAndInstallUpdate(context: Context): Boolean = withContext(Dispatchers.IO) {
-        val releaseResult = getLatestRelease(forceRefresh = true)
-        if (releaseResult.isFailure) return@withContext false
-        val releaseInfo = releaseResult.getOrThrow()
-        val asset = getReleaseAssetForCurrentVariant(releaseInfo) ?: return@withContext false
-        val verifiedApk = downloadAndVerifyApk(context, asset.downloadUrl, asset.sha256)
-        if (verifiedApk != null) {
-            withContext(Dispatchers.Main) {
-                launchApkInstaller(context, verifiedApk, asset.sha256)
-            }
-        } else false
     }
 
     /**
@@ -757,4 +1147,11 @@ object Updater {
      * Get the latest release info (cached)
      */
     fun getCachedLatestRelease(): ReleaseInfo? = cachedReleaseInfo
+
+    @androidx.annotation.VisibleForTesting
+    internal fun clearCache() {
+        cachedReleaseInfo = null
+        cachedAllReleases = emptyList()
+        lastCheckTime = -1L
+    }
 }

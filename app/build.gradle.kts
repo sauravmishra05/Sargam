@@ -9,6 +9,7 @@ import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.TaskAction
 import org.gradle.process.ExecOperations
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.io.File
 import java.net.URL
 import java.util.Properties
 import javax.inject.Inject
@@ -81,6 +82,8 @@ abstract class GenerateProtoTask : DefaultTask() {
         }
 
         logger.lifecycle("Generating protobuf files in $outputDir")
+        // Clear stale generated files from previous protoc versions before regenerating.
+        File(outputDir, "com/metrolist/music/listentogether/proto").deleteRecursively()
         execOperations.exec {
             executable = protocFile.absolutePath
             args(
@@ -123,6 +126,15 @@ android {
 
         buildConfigField("String", "LASTFM_API_KEY", "\"$lastFmKey\"")
         buildConfigField("String", "LASTFM_SECRET", "\"$lastFmSecret\"")
+
+        // Firebase Web API key for REST authentication (FOSS/Izzy) from local.properties or environment
+        val firebaseWebApiKey = (
+            localProperties.getProperty("FIREBASE_WEB_API_KEY")
+                ?: System.getenv("FIREBASE_WEB_API_KEY")
+                ?: ""
+        ).trim()
+        val escapedFirebaseWebApiKey = firebaseWebApiKey.replace("\\", "\\\\").replace("\"", "\\\"")
+        buildConfigField("String", "FIREBASE_WEB_API_KEY", "\"$escapedFirebaseWebApiKey\"")
     }
 
     flavorDimensions += listOf("variant")
@@ -150,11 +162,16 @@ android {
         }
     }
 
-    val keystorePathFromEnv = System.getenv("KEYSTORE_PATH") ?: System.getenv("KEYSTORE_FILE") ?: localProperties.getProperty("keystore.path")
+    val keystorePathFromEnv = (
+        System.getenv("KEYSTORE_PATH")
+            ?: System.getenv("KEYSTORE_FILE")
+            ?: localProperties.getProperty("keystore.path")
+    )?.takeIf { it.isNotBlank() }
     val sargamJksFile = when {
-        keystorePathFromEnv != null && file(keystorePathFromEnv).exists() -> file(keystorePathFromEnv)
-        file("app/keystore/release.keystore").exists() -> file("app/keystore/release.keystore")
-        file("keystore/release.keystore").exists() -> file("keystore/release.keystore")
+        keystorePathFromEnv != null && file(keystorePathFromEnv).isFile -> file(keystorePathFromEnv)
+        keystorePathFromEnv != null && rootProject.file(keystorePathFromEnv).isFile -> rootProject.file(keystorePathFromEnv)
+        file("keystore/release.keystore").isFile -> file("keystore/release.keystore")
+        rootProject.file("keystore/release.keystore").isFile -> rootProject.file("keystore/release.keystore")
         else -> null
     }
 
@@ -171,19 +188,25 @@ android {
             keyAlias = debugKeyAlias
             keyPassword = debugKeyPassword
         }
-        val sargamPass = System.getenv("STORE_PASSWORD")
-            ?: System.getenv("KEY_PASSWORD")
-            ?: localProperties.getProperty("keystore.password")
-            ?: localProperties.getProperty("keystore.key_password")
-        val sargamAlias = System.getenv("KEY_ALIAS")
-            ?: localProperties.getProperty("keystore.alias")
-            ?: "sargam"
+        val sargamStorePassword = (
+            System.getenv("STORE_PASSWORD")
+                ?: System.getenv("KEYSTORE_PASSWORD")
+                ?: localProperties.getProperty("keystore.password")
+        )?.takeIf { it.isNotBlank() }
+        val sargamKeyPassword = (
+            System.getenv("KEY_PASSWORD")
+                ?: localProperties.getProperty("keystore.key_password")
+        )?.takeIf { it.isNotBlank() } ?: sargamStorePassword
+        val sargamAlias = (
+            System.getenv("KEY_ALIAS")
+                ?: localProperties.getProperty("keystore.alias")
+        )?.takeIf { it.isNotBlank() } ?: "sargam"
 
         create("release") {
-            storeFile = sargamJksFile ?: file("keystore/release.keystore")
-            storePassword = sargamPass
+            storeFile = sargamJksFile
+            storePassword = sargamStorePassword
             keyAlias = sargamAlias
-            keyPassword = sargamPass
+            keyPassword = sargamKeyPassword
         }
         getByName("debug") {
             keyAlias = "androiddebugkey"
@@ -330,6 +353,89 @@ tasks.configureEach {
     }
 }
 
+class GoogleServicesOnlyIfSpec(
+    private val isGmsVariant: Boolean,
+    private val taskName: String,
+) : org.gradle.api.specs.Spec<Task> {
+    override fun isSatisfiedBy(task: Task): Boolean {
+        if (!isGmsVariant) {
+            task.logger.lifecycle(
+                "[$taskName] Skipping Google Services processing for non-GMS build.",
+            )
+            return false
+        }
+        return true
+    }
+}
+
+class ValidateGoogleServicesAction(
+    private val googleServicesFilePath: String,
+    private val expectedPackageName: String,
+    private val isTestVariant: Boolean,
+    private val taskName: String,
+) : Action<Task> {
+    override fun execute(task: Task) {
+        val configFile = File(googleServicesFilePath)
+        if (!configFile.isFile) {
+            throw GradleException(
+                "Missing app/google-services.json required for '$taskName' " +
+                    "(expected client package_name '$expectedPackageName'). " +
+                    "Provide app/google-services.json or build a FOSS/Izzy variant.",
+            )
+        }
+        val parsed = runCatching {
+            groovy.json.JsonSlurper().parse(configFile)
+        }.getOrElse { err ->
+            throw GradleException(
+                "Malformed JSON in app/google-services.json for '$taskName': ${err.message}",
+                err,
+            )
+        }
+        val root = parsed as? Map<*, *>
+            ?: throw GradleException("Invalid app/google-services.json: root must be a JSON object.")
+        val projectInfo = root["project_info"] as? Map<*, *>
+        val clients = root["client"] as? List<*>
+        if (projectInfo == null || clients.isNullOrEmpty()) {
+            throw GradleException(
+                "Invalid app/google-services.json: missing 'project_info' or non-empty 'client' array.",
+            )
+        }
+        if (!isTestVariant) {
+            val hasMatchingClient = clients.any { entry ->
+                val clientInfo = (entry as? Map<*, *>)?.get("client_info") as? Map<*, *>
+                val androidClientInfo = clientInfo?.get("android_client_info") as? Map<*, *>
+                androidClientInfo?.get("package_name") == expectedPackageName
+            }
+            if (!hasMatchingClient) {
+                throw GradleException(
+                    "Invalid app/google-services.json for '$taskName': " +
+                        "no client entry matches package_name '$expectedPackageName'.",
+                )
+            }
+        }
+    }
+}
+
+val googleServicesFilePath = layout.projectDirectory.file("google-services.json").asFile.absolutePath
+val effectiveBaseAppId = applicationIdOverride ?: baseApplicationId
+val isAppIdOverridden = applicationIdOverride != null
+
+tasks.matching { it.name.startsWith("process") && it.name.endsWith("GoogleServices") }.configureEach {
+    val taskName = name
+    val isGmsVariant = taskName.contains("Gms", ignoreCase = true)
+    val isTestVariant = taskName.contains("Test", ignoreCase = true)
+    val isDebugVariant = taskName.contains("Debug", ignoreCase = true)
+    val expectedPackageName =
+        if (isDebugVariant && !isAppIdOverridden) {
+            "$effectiveBaseAppId.debug"
+        } else {
+            effectiveBaseAppId
+        }
+
+    onlyIf(GoogleServicesOnlyIfSpec(isGmsVariant, taskName))
+    doFirst(ValidateGoogleServicesAction(googleServicesFilePath, expectedPackageName, isTestVariant, taskName))
+}
+
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
@@ -397,13 +503,12 @@ dependencies {
     "gmsImplementation"(libs.mediarouter)
     "gmsImplementation"(libs.cast.framework)
 
-    // Firebase Authentication & Firestore Cloud Sync & Google Sign-In
-    implementation(platform("com.google.firebase:firebase-bom:33.9.0"))
-    implementation("com.google.firebase:firebase-auth-ktx")
-    implementation("com.google.firebase:firebase-firestore-ktx") {
-        exclude(group = "com.google.firebase", module = "protolite-well-known-types")
-    }
-    implementation("com.google.android.gms:play-services-auth:21.3.0")
+    // Firebase Authentication, Firestore Cloud Sync, Realtime Database & Google Sign-In - GMS flavor only
+    "gmsImplementation"(platform("com.google.firebase:firebase-bom:33.9.0"))
+    "gmsImplementation"("com.google.firebase:firebase-auth-ktx")
+    "gmsImplementation"("com.google.firebase:firebase-database-ktx")
+    "gmsImplementation"("com.google.firebase:firebase-firestore-ktx")
+    "gmsImplementation"("com.google.android.gms:play-services-auth:21.3.0")
 
     implementation(libs.room.runtime)
     implementation(libs.kuromoji.ipadic)

@@ -16,9 +16,13 @@ class ListenTogetherViewModel @Inject constructor(
 ) : ViewModel() {
 
     val connectionState = manager.connectionState
+    val connectionError = manager.connectionError
+    val statusNotice = manager.statusNotice
+    val reconnectProgress = manager.reconnectProgress
     val roomState = manager.roomState
     val role = manager.role
     val userId = manager.userId
+    val isAuthenticated = manager.isAuthenticated
     val pendingJoinRequests = manager.pendingJoinRequests
     val bufferingUsers = manager.bufferingUsers
     val logs = manager.logs
@@ -72,6 +76,18 @@ class ListenTogetherViewModel @Inject constructor(
 
     fun clearLogs() {
         manager.clearLogs()
+    }
+
+    fun clearStatusNotice() {
+        manager.clearStatusNotice()
+    }
+
+    fun refreshServerConfiguration() {
+        manager.refreshServerConfiguration()
+    }
+
+    fun cancelPendingRoomAction() {
+        manager.cancelPendingRoomAction()
     }
 
     fun forceReconnect() {

@@ -6,6 +6,7 @@
 package com.metrolist.music.lyrics
 
 import android.content.Context
+import androidx.datastore.preferences.core.Preferences
 import com.metrolist.music.betterlyrics.TTMLParser
 import com.metrolist.music.constants.EnableLyricsPlus
 import com.metrolist.music.utils.dataStore
@@ -17,6 +18,7 @@ import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.get
 import io.ktor.client.request.parameter
+import io.ktor.client.statement.HttpResponse
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
@@ -170,6 +172,25 @@ object LyricsPlusProvider : LyricsProvider {
     override fun isEnabled(context: Context): Boolean =
         context.dataStore[EnableLyricsPlus] ?: false
 
+    override fun isEnabled(preferences: Preferences): Boolean =
+        preferences[EnableLyricsPlus] ?: false
+
+    internal suspend fun fetchV2Response(
+        url: String,
+        title: String,
+        artist: String,
+        duration: Int,
+        album: String?,
+        httpClient: HttpClient = client,
+    ): HttpResponse =
+        httpClient.get("$url/v2/lyrics/get") {
+            parameter("title", title)
+            parameter("artist", artist)
+            // LyricsPlus expects duration in seconds, matching MediaMetadata and SongEntity.
+            if (duration > 0) parameter("duration", duration)
+            if (!album.isNullOrBlank()) parameter("album", album)
+        }
+
     private suspend fun fetchFromUrl(
         url: String,
         title: String,
@@ -177,13 +198,7 @@ object LyricsPlusProvider : LyricsProvider {
         duration: Int,
         album: String?,
     ): LyricsPlusResponse? = runCatching {
-        val response = client.get("$url/v2/lyrics/get") {
-            parameter("title", title)
-            parameter("artist", artist)
-            // LyricsPlus expects duration in seconds, while MediaMetadata stores milliseconds.
-            if (duration > 0) parameter("duration", duration / 1000)
-            if (!album.isNullOrBlank()) parameter("album", album)
-        }
+        val response = fetchV2Response(url, title, artist, duration, album)
         if (response.status == HttpStatusCode.OK) response.body<LyricsPlusResponse>() else null
     }.getOrNull()
 

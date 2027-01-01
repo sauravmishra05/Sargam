@@ -30,13 +30,36 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import timber.log.Timber
+import java.io.IOException
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.SocketAddress
+import java.net.URI
+import java.util.concurrent.TimeUnit
 
 object YTPlayerUtils {
     private const val logTag = "YTPlayerUtils"
     private const val TAG = "YTPlayerUtils"
 
     private val httpClient = OkHttpClient.Builder()
-        .proxy(YouTube.proxy)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .proxySelector(
+            object : ProxySelector() {
+                override fun select(uri: URI?): List<Proxy> {
+                    val configuredProxy = YouTube.proxy
+                    if (configuredProxy != null) return listOf(configuredProxy)
+                    return runCatching {
+                        getDefault()?.select(uri)
+                    }.getOrNull()?.takeIf { it.isNotEmpty() } ?: listOf(Proxy.NO_PROXY)
+                }
+
+                override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {
+                    runCatching { getDefault()?.connectFailed(uri, sa, ioe) }
+                }
+            },
+        )
         .build()
 
     private val poTokenGenerator = PoTokenGenerator()
@@ -83,9 +106,44 @@ object YTPlayerUtils {
     private val MAIN_CLIENT: YouTubeClient = WEB_REMIX
     private val fallbackStrategy = ContentAwareFallbackStrategy()
 
-    /** Client names disabled by the user in Settings → Stream sources. Updated reactively by MusicService. */
+    const val ALL_STREAM_SOURCES_DISABLED_MESSAGE =
+        "All configured stream sources are disabled. Enable at least one source in Settings -> Stream sources."
+
+    /** Client names disabled by the user in Settings → Stream sources. Updated reactively by App & MusicService. */
     @Volatile
     var disabledStreamClients: Set<String> = emptySet()
+
+    internal fun canonicalClientName(clientName: String): String =
+        if (clientName == "TVHTML5_SIMPLY") "TVHTML5" else clientName
+
+    internal fun disabledClientsFromPreferences(
+        prefs: androidx.datastore.preferences.core.Preferences,
+    ): Set<String> = disabledClientsFromFlags(
+        webRemixEnabled = prefs[com.metrolist.music.constants.StreamSourceWebRemixKey] ?: true,
+        tvhtml5Enabled = prefs[com.metrolist.music.constants.StreamSourceTVHTML5Key] ?: true,
+        androidVREnabled = prefs[com.metrolist.music.constants.StreamSourceAndroidVRKey] ?: true,
+        visionOSEnabled = prefs[com.metrolist.music.constants.StreamSourceVisionOSKey] ?: true,
+        webCreatorEnabled = prefs[com.metrolist.music.constants.StreamSourceWebCreatorKey] ?: true,
+    )
+
+    internal fun disabledClientsFromFlags(
+        webRemixEnabled: Boolean = true,
+        tvhtml5Enabled: Boolean = true,
+        androidVREnabled: Boolean = true,
+        visionOSEnabled: Boolean = true,
+        webCreatorEnabled: Boolean = true,
+    ): Set<String> = buildSet {
+        if (!webRemixEnabled) add("WEB_REMIX")
+        if (!tvhtml5Enabled) add("TVHTML5")
+        if (!androidVREnabled) add("ANDROID_VR")
+        if (!visionOSEnabled) add("VISIONOS")
+        if (!webCreatorEnabled) add("WEB_CREATOR")
+    }
+
+    internal fun filterEnabledClients(
+        clients: List<YouTubeClient>,
+        disabledClients: Set<String> = disabledStreamClients,
+    ): List<YouTubeClient> = clients.filter { canonicalClientName(it.clientName) !in disabledClients }
 
     // A stable video id used only to warm the local BotGuard token generator; the token is
     // discarded. PoToken generation is a local WebView computation (no YouTube /player call), so
@@ -105,7 +163,10 @@ object YTPlayerUtils {
             withContext(Dispatchers.IO) {
                 poTokenGenerator.getWebClientPoToken(POTOKEN_WARMUP_VIDEO_ID, sessionId)
             }
-        }.onFailure { Timber.tag(TAG).w(it, "PoToken prewarm skipped: ${it.message}") }
+        }.onFailure {
+            if (it is kotlinx.coroutines.CancellationException) throw it
+            Timber.tag(TAG).w(it, "PoToken prewarm skipped: ${it.message}")
+        }
     }
 
     data class PlaybackData(
@@ -158,25 +219,36 @@ object YTPlayerUtils {
                 if (poToken != null) {
                     Timber.tag(logTag).d("PoToken generated successfully")
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Timber.tag(logTag).e(e, "PoToken generation failed: ${e.message}")
             }
         }
 
-        // Try WEB_REMIX with signature timestamp and poToken (same as before)
-        Timber.tag(logTag).d("Attempting to get player response using MAIN_CLIENT: ${MAIN_CLIENT.clientName}")
-        val mainPlayerResponse = YouTube
-            .player(videoId, playlistId, MAIN_CLIENT, signatureTimestamp.timestamp, poToken?.playerRequestPoToken)
-            .onFailure { Timber.tag(logTag).w(it, "Metadata client failed; continuing with playback fallbacks") }
-            .getOrNull()
+        val isMainClientDisabled = canonicalClientName(MAIN_CLIENT.clientName) in disabledStreamClients
+        val mainPlayerResponse = if (isMainClientDisabled) {
+            Timber.tag(logTag).d("Skipping metadata pre-fetch for ${MAIN_CLIENT.clientName} - disabled in stream sources")
+            null
+        } else {
+            Timber.tag(logTag).d("Attempting to get player response using MAIN_CLIENT: ${MAIN_CLIENT.clientName}")
+            YouTube
+                .player(videoId, playlistId, MAIN_CLIENT, signatureTimestamp.timestamp, poToken?.playerRequestPoToken)
+                .onFailure { Timber.tag(logTag).w(it, "Metadata client failed; continuing with playback fallbacks") }
+                .getOrNull()
+        }
 
         // Debug uploaded track response
         if (isUploadedTrack || playlistId?.contains("MLPT") == true) {
-            println("[PLAYBACK_DEBUG] Main player response status: ${mainPlayerResponse?.playabilityStatus?.status}")
-            println("[PLAYBACK_DEBUG] Playability reason: ${mainPlayerResponse?.playabilityStatus?.reason}")
-            println("[PLAYBACK_DEBUG] Video details: title=${mainPlayerResponse?.videoDetails?.title}, videoId=${mainPlayerResponse?.videoDetails?.videoId}")
-            println("[PLAYBACK_DEBUG] Streaming data null? ${mainPlayerResponse?.streamingData == null}")
-            println("[PLAYBACK_DEBUG] Adaptive formats count: ${mainPlayerResponse?.streamingData?.adaptiveFormats?.size ?: 0}")
+            Timber.tag(TAG).d(
+                "Uploaded track main response: status=%s reason=%s title=%s videoId=%s hasStreamingData=%s adaptiveCount=%d",
+                mainPlayerResponse?.playabilityStatus?.status,
+                mainPlayerResponse?.playabilityStatus?.reason,
+                mainPlayerResponse?.videoDetails?.title,
+                mainPlayerResponse?.videoDetails?.videoId,
+                mainPlayerResponse?.streamingData != null,
+                mainPlayerResponse?.streamingData?.adaptiveFormats?.size ?: 0,
+            )
         }
 
         // Check if WEB_REMIX response indicates age-restricted
@@ -211,7 +283,17 @@ object YTPlayerUtils {
                 ?: musicVideoType.contains("LIVE", ignoreCase = true).takeIf { it },
             isUploaded = isUploadedTrack,
         )
-        val streamClients = fallbackStrategy.resolveClients(effectiveHints)
+        val allCandidateClients = fallbackStrategy.resolveClients(effectiveHints)
+        val streamClients = filterEnabledClients(allCandidateClients)
+        if (streamClients.isEmpty()) {
+            Timber.tag(TAG).e(
+                "All configured stream sources disabled for videoId=%s (candidates=%s, disabled=%s)",
+                videoId,
+                allCandidateClients.map { it.clientName },
+                disabledStreamClients,
+            )
+            throw IllegalStateException(ALL_STREAM_SOURCES_DISABLED_MESSAGE)
+        }
 
         var bestFallbackFormat: PlayerResponse.StreamingData.Format? = null
         var bestFallbackUrl: String? = null
@@ -227,17 +309,6 @@ object YTPlayerUtils {
             format = null
             streamUrl = null
             streamExpiresInSeconds = null
-
-            // decide which client to use for streams and load its player response
-            val disabledClientName = if (client.clientName == "TVHTML5_SIMPLY") {
-                "TVHTML5"
-            } else {
-                client.clientName
-            }
-            if (disabledClientName in disabledStreamClients) {
-                Timber.tag(logTag).d("Skipping client ${client.clientName} - disabled in stream sources")
-                continue
-            }
 
             if (client.clientName == "WEB_REMIX" && hasRecentWebRemixFailure(videoId)) {
                 Timber.tag(logTag).d("Skipping WEB_REMIX after a rejected stream for $videoId")
@@ -480,9 +551,9 @@ object YTPlayerUtils {
         }
 
         if (streamPlayerResponse == null) {
-            Timber.tag(logTag).e("Bad stream player response - all clients failed")
+            Timber.tag(logTag).e("Bad stream player response - all enabled clients failed")
             if (isUploadedTrack) {
-                println("[PLAYBACK_DEBUG] FAILURE: All clients failed for uploaded track videoId=$videoId")
+                Timber.tag(TAG).e("All enabled clients failed for uploaded track videoId=%s", videoId)
             }
             throw Exception("Bad stream player response")
         }
@@ -493,7 +564,11 @@ object YTPlayerUtils {
             // unavailable streams; Metrolist cannot recover those without official playback.
             Timber.tag(logTag).e("Playability status not OK: $errorReason")
             if (isUploadedTrack) {
-                println("[PLAYBACK_DEBUG] FAILURE: Playability not OK for uploaded track - status=${streamPlayerResponse.playabilityStatus.status}, reason=$errorReason")
+                Timber.tag(TAG).e(
+                    "Playability not OK for uploaded track status=%s reason=%s",
+                    streamPlayerResponse.playabilityStatus.status,
+                    errorReason,
+                )
             }
             throw PlaybackException(
                 errorReason,
@@ -519,7 +594,7 @@ object YTPlayerUtils {
 
         Timber.tag(logTag).d("Successfully obtained playback data with format: ${format.mimeType}, bitrate: ${format.bitrate}")
         if (isUploadedTrack) {
-            println("[PLAYBACK_DEBUG] SUCCESS: Got playback data for uploaded track - format=${format.mimeType}, streamUrl=${streamUrl.take(100)}...")
+            Timber.tag(TAG).d("Got playback data for uploaded track format=%s", format.mimeType)
         }
         PlaybackData(
             audioConfig,
@@ -532,8 +607,8 @@ object YTPlayerUtils {
             streamHeaders = successClient?.streamHeaders().orEmpty(),
         )
     }.onFailure { e ->
-        println("[PLAYBACK_DEBUG] EXCEPTION during playback for videoId=$videoId: ${e::class.simpleName}: ${e.message}")
-        e.printStackTrace()
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        Timber.tag(TAG).e(e, "Playback resolution failed for videoId=%s", videoId)
     }
     /**
      * Player response intended for metadata / playback-tracking retrieval.
@@ -550,6 +625,8 @@ object YTPlayerUtils {
         if (MAIN_CLIENT.useWebPoTokens && sessionId != null) {
             try {
                 poToken = poTokenGenerator.getWebClientPoToken(videoId, sessionId)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) { }
         }
         return YouTube.player(videoId, playlistId, WEB_REMIX, signatureTimestamp.timestamp, poToken?.playerRequestPoToken)
@@ -661,7 +738,7 @@ object YTPlayerUtils {
             // Add authentication cookie for privately owned tracks
             YouTube.cookie?.let { cookie ->
                 requestBuilder.addHeader("Cookie", cookie)
-                println("[PLAYBACK_DEBUG] Added cookie to validation request")
+                Timber.tag(logTag).d("Attached session cookie to stream validation request")
             }
 
             httpClient.newCall(requestBuilder.build()).execute().use { response ->

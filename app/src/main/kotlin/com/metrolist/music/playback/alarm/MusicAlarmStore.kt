@@ -11,8 +11,9 @@ import com.metrolist.music.constants.AlarmPlaylistIdKey
 import com.metrolist.music.constants.AlarmRandomSongKey
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.safeDataStoreEdit
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -31,15 +32,15 @@ object MusicAlarmStore {
     private const val ALARM_PREFS = "alarm_store"
     private const val ALARM_PREFS_ENTRIES = "alarm_entries"
 
-    suspend fun load(context: Context): List<MusicAlarmEntry> {
+    suspend fun load(context: Context): List<MusicAlarmEntry> = withContext(Dispatchers.IO) {
         val protectedRaw = alarmPrefsContext(context).getSharedPreferences(ALARM_PREFS, Context.MODE_PRIVATE)
             .getString(ALARM_PREFS_ENTRIES, null)
             .orEmpty()
         if (protectedRaw.isNotBlank()) {
-            parse(protectedRaw)?.let { return it }
+            parse(protectedRaw)?.let { return@withContext it }
         }
 
-        return runCatching {
+        runCatching {
             val prefs = context.dataStore.data.first()
             val raw = prefs[AlarmEntriesKey].orEmpty()
             if (raw.isNotBlank()) {
@@ -64,24 +65,14 @@ object MusicAlarmStore {
         }
     }
 
-    fun loadBlocking(context: Context): List<MusicAlarmEntry> {
-        return runBlocking {
-            load(context)
-        }
-    }
-
     suspend fun save(context: Context, entries: List<MusicAlarmEntry>) {
-        saveProtected(context, entries)
-        context.safeDataStoreEdit { prefs ->
-            prefs[AlarmEntriesKey] = serialize(entries)
-            prefs[AlarmNextTriggerAtKey] = entries.filter { it.enabled }.minOfOrNull { it.nextTriggerAt.takeIf { time -> time > 0L } ?: Long.MAX_VALUE }
-                ?.takeIf { it != Long.MAX_VALUE } ?: -1L
-        }
-    }
-
-    fun saveBlocking(context: Context, entries: List<MusicAlarmEntry>) {
-        runBlocking {
-            save(context, entries)
+        withContext(Dispatchers.IO) {
+            saveProtected(context, entries)
+            context.safeDataStoreEdit { prefs ->
+                prefs[AlarmEntriesKey] = serialize(entries)
+                prefs[AlarmNextTriggerAtKey] = entries.filter { it.enabled }.minOfOrNull { it.nextTriggerAt.takeIf { time -> time > 0L } ?: Long.MAX_VALUE }
+                    ?.takeIf { it != Long.MAX_VALUE } ?: -1L
+            }
         }
     }
 

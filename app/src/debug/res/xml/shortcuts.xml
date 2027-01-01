@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--suppress AndroidDomInspection -->
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
     <shortcut
         android:enabled="true"
@@ -10,6 +9,30 @@
             android:action="com.metrolist.music.action.SEARCH"
             android:targetClass="com.metrolist.music.MainActivity"
             android:targetPackage="com.metrolist.music.debug" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/shortcut_liked"
+        android:shortcutId="liked_songs"
+        android:shortcutShortLabel="@string/liked_songs">
+        <intent
+            android:action="com.metrolist.music.action.LIKED_SONGS"
+            android:targetClass="com.metrolist.music.MainActivity"
+            android:targetPackage="com.metrolist.music.debug" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/shortcut_recognize"
+        android:shortcutId="recognize"
+        android:shortcutShortLabel="@string/recognize_music">
+        <intent
+            android:action="com.metrolist.music.action.RECOGNITION"
+            android:targetClass="com.metrolist.music.MainActivity"
+            android:targetPackage="com.metrolist.music.debug">
+            <extra
+                android:name="auto_start_recognition"
+                android:value="true" />
+        </intent>
     </shortcut>
     <shortcut
         android:enabled="true"

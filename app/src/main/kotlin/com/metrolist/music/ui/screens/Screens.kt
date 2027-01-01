@@ -46,6 +46,8 @@ sealed class Screens(
     )
 
     companion object {
-        val MainScreens = listOf(Home, Search, ListenTogether, Library)
+        val MainScreens: List<Screens> by lazy {
+            listOf(Home, Search, ListenTogether, Library)
+        }
     }
 }

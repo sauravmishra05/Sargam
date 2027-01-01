@@ -27,7 +27,9 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,7 +39,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -88,9 +89,12 @@ import com.metrolist.music.playback.ExoDownloadService
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.ui.component.DefaultDialog
 import com.metrolist.music.ui.component.DraggableScrollbar
-import com.metrolist.music.ui.component.EmptyPlaceholder
 import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.component.LocalMenuState
+import com.metrolist.music.ui.component.SargamEmptyState
+import com.metrolist.music.ui.component.SargamErrorState
+import com.metrolist.music.ui.component.SargamTopAppBar
+import com.metrolist.music.ui.component.SargamTopBarIconButton
 import com.metrolist.music.ui.component.SongListItem
 import com.metrolist.music.ui.component.SortHeader
 import com.metrolist.music.ui.menu.SelectionSongMenu
@@ -98,6 +102,7 @@ import com.metrolist.music.ui.menu.SongMenu
 import com.metrolist.music.ui.menu.TopPlaylistMenu
 import com.metrolist.music.ui.utils.backToMain
 import com.metrolist.music.utils.makeTimeString
+import com.metrolist.music.viewmodels.TopPlaylistUiState
 import com.metrolist.music.viewmodels.TopPlaylistViewModel
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
@@ -115,7 +120,8 @@ fun TopPlaylistScreen(
     val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
     val maxSize = viewModel.top
 
-    val songs by viewModel.topSongs.collectAsStateWithLifecycle(null)
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val songs = (uiState as? TopPlaylistUiState.Success)?.songs
     val mutableSongs = remember { mutableStateListOf<Song>() }
 
     val likeLength = remember(songs) {
@@ -226,7 +232,7 @@ fun TopPlaylistScreen(
                 TextButton(
                     onClick = {
                         showRemoveDownloadDialog = false
-                        songs!!.forEach { song ->
+                        songs.orEmpty().forEach { song ->
                             DownloadService.sendRemoveDownload(
                                 context,
                                 ExoDownloadService::class.java,
@@ -251,30 +257,56 @@ fun TopPlaylistScreen(
             state = state,
             contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
         ) {
-            if (songs != null) {
-                if (songs!!.isEmpty()) {
-                    item(key = "empty_placeholder") {
-                        EmptyPlaceholder(
-                            icon = R.drawable.music_note,
-                            text = stringResource(R.string.playlist_is_empty),
-                        )
-                    }
-                } else {
-                    if (!isSearching) {
-                        item(key = "playlist_header") {
-                            TopPlaylistHeader(
-                                name = name,
-                                songs = songs!!,
-                                likeLength = likeLength,
-                                downloadState = downloadState,
-                                onShowRemoveDownloadDialog = { showRemoveDownloadDialog = true },
-                                menuState = menuState,
-                                modifier = Modifier.animateItem()
-                            )
+            when (val currentUiState = uiState) {
+                TopPlaylistUiState.Loading -> {
+                    item(key = "loading_state") {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 48.dp),
+                        ) {
+                            CircularProgressIndicator()
                         }
                     }
+                }
 
-                    item(key = "songs_header") {
+                is TopPlaylistUiState.Error -> {
+                    item(key = "error_state") {
+                        SargamErrorState(
+                            message = currentUiState.message ?: stringResource(R.string.error_unknown),
+                            onRetry = viewModel::retry,
+                            modifier = Modifier.padding(vertical = 32.dp),
+                        )
+                    }
+                }
+
+                is TopPlaylistUiState.Success -> {
+                    val currentSongs = currentUiState.songs
+                    if (currentSongs.isEmpty()) {
+                        item(key = "empty_placeholder") {
+                            SargamEmptyState(
+                                icon = R.drawable.music_note,
+                                title = stringResource(R.string.playlist_is_empty),
+                            )
+                        }
+                    } else {
+                        if (!isSearching) {
+                            item(key = "playlist_header") {
+                                TopPlaylistHeader(
+                                    name = name,
+                                    songs = currentSongs,
+                                    likeLength = likeLength,
+                                    downloadState = downloadState,
+                                    onShowRemoveDownloadDialog = { showRemoveDownloadDialog = true },
+                                    menuState = menuState,
+                                    modifier = Modifier.animateItem(),
+                                )
+                            }
+                        }
+
+                        item(key = "songs_header") {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(start = 16.dp),
@@ -354,13 +386,16 @@ fun TopPlaylistScreen(
                                         } else if (song.song.id == mediaMetadata?.id) {
                                             playerConnection.togglePlayPause()
                                         } else {
-                                            playerConnection.playQueue(
-                                                ListQueue(
-                                                    title = name,
-                                                    items = songs!!.map { it.toMediaItem() },
-                                                    startIndex = songs!!.indexOfFirst { it.id == song.id }
-                                                ),
-                                            )
+                                            val currentSongs = songs.orEmpty()
+                                            if (currentSongs.isNotEmpty()) {
+                                                playerConnection.playQueue(
+                                                    ListQueue(
+                                                        title = name,
+                                                        items = currentSongs.map { it.toMediaItem() },
+                                                        startIndex = currentSongs.indexOfFirst { it.id == song.id }.coerceAtLeast(0),
+                                                    ),
+                                                )
+                                            }
                                         }
                                     },
                                     onLongClick = {
@@ -393,6 +428,7 @@ fun TopPlaylistScreen(
                         )
                     }
                 }
+                }
             }
         }
 
@@ -407,7 +443,7 @@ fun TopPlaylistScreen(
             headerItems = 2
         )
 
-        TopAppBar(
+        SargamTopAppBar(
             title = {
                 when {
                     inSelectMode -> {
@@ -447,7 +483,7 @@ fun TopPlaylistScreen(
                 }
             },
             navigationIcon = {
-                IconButton(
+                SargamTopBarIconButton(
                     onClick = {
                         when {
                             isSearching -> {
@@ -473,7 +509,7 @@ fun TopPlaylistScreen(
                         painter = painterResource(
                             if (inSelectMode) R.drawable.close else R.drawable.arrow_back
                         ),
-                        contentDescription = null
+                        contentDescription = stringResource(if (inSelectMode) R.string.close else R.string.cd_back),
                     )
                 }
             },
@@ -490,7 +526,7 @@ fun TopPlaylistScreen(
                             }
                         }
                     )
-                    IconButton(
+                    SargamTopBarIconButton(
                         enabled = selection.isNotEmpty(),
                         onClick = {
                             menuState.show {
@@ -504,16 +540,16 @@ fun TopPlaylistScreen(
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.more_vert),
-                            contentDescription = null
+                            contentDescription = stringResource(R.string.more_options),
                         )
                     }
                 } else if (!isSearching) {
-                    IconButton(
+                    SargamTopBarIconButton(
                         onClick = { isSearching = true }
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.search),
-                            contentDescription = null
+                            contentDescription = stringResource(R.string.search),
                         )
                     }
                 }

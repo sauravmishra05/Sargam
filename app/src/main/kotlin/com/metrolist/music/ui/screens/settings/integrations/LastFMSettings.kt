@@ -31,7 +31,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import androidx.compose.foundation.shape.RoundedCornerShape
+import com.metrolist.music.ui.component.SargamGlassSheetDefaults
+import com.metrolist.music.ui.component.SargamTopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -59,6 +61,7 @@ import com.metrolist.music.constants.LastFMSessionKey
 import com.metrolist.music.constants.LastFMUseNowPlaying
 import com.metrolist.music.constants.LastFMUseSendLikes
 import com.metrolist.music.constants.LastFMUsernameKey
+import com.metrolist.music.constants.PauseListenHistoryKey
 import com.metrolist.music.constants.ScrobbleDelayPercentKey
 import com.metrolist.music.constants.ScrobbleDelaySecondsKey
 import com.metrolist.music.constants.ScrobbleMinSongDurationKey
@@ -83,10 +86,12 @@ fun LastFMSettings(
 
     var lastfmUsername by rememberPreference(LastFMUsernameKey, "")
     var lastfmSession by rememberPreference(LastFMSessionKey, "")
+    val isApiConfigured = remember { LastFM.isInitialized() }
+    val (pauseListenHistory) = rememberPreference(PauseListenHistoryKey, defaultValue = false)
 
     val isLoggedIn =
         remember(lastfmSession) {
-            lastfmSession != ""
+            lastfmSession.isNotBlank()
         }
 
     val (useNowPlaying, onUseNowPlayingChange) = rememberPreference(
@@ -126,6 +131,8 @@ fun LastFMSettings(
     if (showLoginDialog) {
         var tempUsername by rememberSaveable { mutableStateOf("") }
         var tempPassword by rememberSaveable { mutableStateOf("") }
+        val sessionExpiredMsg = stringResource(R.string.lastfm_session_expired)
+        val apiNotConfiguredMsg = stringResource(R.string.lastfm_api_not_configured)
 
         AlertDialog(
             properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -135,6 +142,9 @@ fun LastFMSettings(
                     loginError = null
                 }
             },
+            containerColor = SargamGlassSheetDefaults.containerColor(),
+            shape = RoundedCornerShape(28.dp),
+            tonalElevation = 0.dp,
             title = { Text(stringResource(R.string.login)) },
             text = {
                 Column(
@@ -221,25 +231,25 @@ fun LastFMSettings(
                                         }
                                     }
                                     .onFailure { exception ->
+                                        reportException(exception)
                                         coroutineScope.launch(Dispatchers.Main) {
                                             isLoggingIn = false
                                             loginError = when (exception) {
                                                 is LastFM.LastFmException -> {
-                                                    when (exception.code) {
-                                                        4 -> "Invalid username or password"
-                                                        6 -> "Invalid parameters"
-                                                        9 -> "Invalid session key"
-                                                        10 -> "Invalid API key"
-                                                        13 -> "Invalid method signature"
-                                                        14 -> "Unauthorized token"
-                                                        15 -> "Service temporarily unavailable"
+                                                    when {
+                                                        exception.code == 4 -> "Invalid username or password"
+                                                        exception.code == 6 -> "Invalid parameters"
+                                                        exception.isInvalidSession -> sessionExpiredMsg
+                                                        exception.code == 10 -> apiNotConfiguredMsg
+                                                        exception.code == 13 -> "Invalid method signature"
+                                                        exception.isRateLimited -> "Too many requests. Please wait and try again."
+                                                        exception.code == 15 -> "Service temporarily unavailable"
                                                         else -> "Login failed: ${exception.message}"
                                                     }
                                                 }
                                                 else -> "Network error. Please check your connection."
                                             }
                                         }
-                                        reportException(exception)
                                     }
                             } catch (e: Exception) {
                                 coroutineScope.launch(Dispatchers.Main) {
@@ -289,6 +299,22 @@ fun LastFMSettings(
             )
         )
 
+        if (!isApiConfigured) {
+            Text(
+                text = stringResource(R.string.lastfm_api_not_configured),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(bottom = 12.dp),
+            )
+        } else if (pauseListenHistory && lastfmScrobbling) {
+            Text(
+                text = stringResource(R.string.lastfm_paused_by_privacy),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.padding(bottom = 12.dp),
+            )
+        }
+
         // Options section (card-based)
         Material3SettingsGroup(
             title = stringResource(R.string.account),
@@ -305,11 +331,15 @@ fun LastFMSettings(
                             OutlinedButton(onClick = {
                                 lastfmSession = ""
                                 lastfmUsername = ""
+                                LastFM.sessionKey = null
                             }) {
                                 Text(stringResource(R.string.action_logout))
                             }
                         } else {
-                            OutlinedButton(onClick = { showLoginDialog = true }) {
+                            OutlinedButton(
+                                onClick = { showLoginDialog = true },
+                                enabled = isApiConfigured,
+                            ) {
                                 Text(stringResource(R.string.action_login))
                             }
                         }
@@ -330,7 +360,7 @@ fun LastFMSettings(
                         Switch(
                             checked = lastfmScrobbling,
                             onCheckedChange = onlastfmScrobblingChange,
-                            enabled = isLoggedIn,
+                            enabled = isLoggedIn && isApiConfigured,
                             thumbContent = {
                                 Icon(
                                     painter = painterResource(
@@ -342,7 +372,7 @@ fun LastFMSettings(
                             }
                         )
                     },
-                    enabled = isLoggedIn,
+                    enabled = isLoggedIn && isApiConfigured,
                     icon = painterResource(R.drawable.queue_music)
                 ),
                 Material3SettingsItem(
@@ -351,7 +381,7 @@ fun LastFMSettings(
                         Switch(
                             checked = useNowPlaying,
                             onCheckedChange = onUseNowPlayingChange,
-                            enabled = isLoggedIn && lastfmScrobbling,
+                            enabled = isLoggedIn && isApiConfigured && lastfmScrobbling,
                             thumbContent = {
                                 Icon(
                                     painter = painterResource(
@@ -363,17 +393,17 @@ fun LastFMSettings(
                             }
                         )
                     },
-                    enabled = isLoggedIn && lastfmScrobbling,
+                    enabled = isLoggedIn && isApiConfigured && lastfmScrobbling,
                     icon = painterResource(R.drawable.play)
                 ),
                 Material3SettingsItem(
                     title = { Text(stringResource(R.string.last_fm_send_likes)) },
-                    description = { stringResource(R.string.last_fm_send_likes_description) },
+                    description = { Text(stringResource(R.string.last_fm_send_likes_description)) },
                     trailingContent = {
                         Switch(
                             checked = useSendLikes,
                             onCheckedChange = onUseSendLikes,
-                            enabled = isLoggedIn,
+                            enabled = isLoggedIn && isApiConfigured,
                             thumbContent = {
                                 Icon(
                                     painter = painterResource(
@@ -385,7 +415,7 @@ fun LastFMSettings(
                             }
                         )
                     },
-                    enabled = isLoggedIn,
+                    enabled = isLoggedIn && isApiConfigured,
                     icon = painterResource(R.drawable.media3_icon_thumb_up_unfilled)
                 )
             )
@@ -613,18 +643,9 @@ fun LastFMSettings(
         )
     }
 
-    TopAppBar(
-        title = { Text(stringResource(R.string.lastfm_integration)) },
-        navigationIcon = {
-            IconButton(
-                onClick = navController::navigateUp,
-                onLongClick = navController::backToMain,
-            ) {
-                Icon(
-                    painterResource(R.drawable.arrow_back),
-                    contentDescription = null,
-                )
-            }
-        }
+    SargamTopAppBar(
+        title = stringResource(R.string.lastfm_integration),
+        onNavigateUp = navController::navigateUp,
+        onNavigateUpLongClick = navController::backToMain,
     )
 }

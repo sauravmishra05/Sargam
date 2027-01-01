@@ -38,11 +38,13 @@ data class DiscordAuthResult(
 data class PkcePair(val verifier: String, val challenge: String)
 
 sealed class DiscordAuthException(message: String, cause: Throwable? = null) : Exception(message, cause) {
-    class UserCancelled(message: String = "User cancelled authorization") : DiscordAuthException(message)
-    class NetworkFailure(cause: Throwable) : DiscordAuthException("Network failure: ${cause.message}", cause)
+    open class UserCancelled(message: String = "User cancelled authorization") : DiscordAuthException(message)
+    class AuthorizationTimedOut(message: String = "Discord authorization timed out") : UserCancelled(message)
+    class NetworkFailure(cause: Throwable) : DiscordAuthException("Network failure: ${DiscordLogRedactor.redact(cause.message)}", cause)
     class InvalidGrant(message: String = "Invalid or expired grant") : DiscordAuthException(message)
     class StateMismatch : DiscordAuthException("OAuth state mismatch")
     class NoBrowser(message: String = "No browser available") : DiscordAuthException(message)
+    class NotConfigured(message: String = "Discord application ID is not configured") : DiscordAuthException(message)
 }
 
 class DiscordAuth(
@@ -50,6 +52,9 @@ class DiscordAuth(
 ) {
 
     suspend fun authorize(activity: Activity): DiscordAuthResult {
+        if (BuildConfig.DISCORD_APP_ID <= 0L) {
+            throw DiscordAuthException.NotConfigured()
+        }
         val pkce = generatePkcePair()
         val state = generateState()
         DiscordOAuthActivity.newDeferred()
@@ -62,7 +67,7 @@ class DiscordAuth(
                 challenge = pkce.challenge,
             )
 
-            Timber.tag(TAG).i("authorize: launching URL (clientId prefix=%s)", BuildConfig.DISCORD_APP_ID.toString().take(8))
+            Timber.tag(TAG).i("authorize: launching browser OAuth flow")
 
             val intent = CustomTabsIntent.Builder().build().intent
             intent.data = authUrl.toUri()
@@ -79,18 +84,14 @@ class DiscordAuth(
             val callback = try {
                 DiscordOAuthActivity.awaitCode(timeoutMs = 120_000L)
             } catch (e: TimeoutCancellationException) {
-                throw DiscordAuthException.UserCancelled()
+                throw DiscordAuthException.AuthorizationTimedOut()
             } catch (e: CancellationException) {
                 Timber.tag(TAG).i("authorize: cancelled")
                 throw DiscordAuthException.UserCancelled()
             }
 
             if (callback.state != state) {
-                Timber.tag(TAG).w(
-                    "authorize: state mismatch (expected=%s, got=%s)",
-                    state.take(8),
-                    callback.state.take(8),
-                )
+                Timber.tag(TAG).w("authorize: OAuth state mismatch")
                 throw DiscordAuthException.StateMismatch()
             }
 
@@ -180,13 +181,14 @@ class DiscordAuth(
             throw DiscordAuthException.InvalidGrant()
         }
         Timber.tag(TAG).w(
-            "token exchange: HTTP %d (grantType=%s, error=%s, body=%s)",
+            "token exchange: HTTP %d (grantType=%s, error=%s)",
             status.value,
             grantType,
-            errorCode,
-            body.take(200),
+            errorCode.ifEmpty { "unknown" },
         )
-        throw DiscordAuthException.NetworkFailure(IOException("HTTP ${status.value}: $body"))
+        throw DiscordAuthException.NetworkFailure(
+            IOException("HTTP ${status.value}: ${errorCode.ifEmpty { "token exchange failed" }}"),
+        )
     }
 
     private fun buildAuthorizeUrl(

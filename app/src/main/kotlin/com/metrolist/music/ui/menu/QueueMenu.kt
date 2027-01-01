@@ -284,15 +284,15 @@ fun QueueMenu(
                         text = stringResource(R.string.start_radio),
                         onClick = {
                             onDismiss()
-                            val currentMediaId = playerConnection.player.currentMediaItemIndex.let {
-                                playerConnection.player.getMediaItemAt(it).mediaId
-                            }
-                            if (mediaMetadata.id == currentMediaId) {
-                                playerConnection.startRadioSeamlessly()
-                            } else {
-                                playerConnection.playQueue(
-                                    YouTubeQueue.radio(mediaMetadata)
-                                )
+                            val player = playerConnection.getPlayerOrNull()
+                            val currentMediaId = player?.currentMediaItem?.mediaId
+                            when (resolveQueueRadioAction(player != null, mediaMetadata.id, currentMediaId)) {
+                                QueueRadioAction.START_SEAMLESS -> playerConnection.startRadioSeamlessly()
+                                QueueRadioAction.PLAY_RADIO_QUEUE ->
+                                    playerConnection.playQueue(
+                                        YouTubeQueue.radio(mediaMetadata),
+                                    )
+                                QueueRadioAction.NONE -> Unit
                             }
                         }
                     ),
@@ -585,3 +585,20 @@ fun QueueMenu(
         }
     }
 }
+
+internal enum class QueueRadioAction {
+    NONE,
+    START_SEAMLESS,
+    PLAY_RADIO_QUEUE,
+}
+
+internal fun resolveQueueRadioAction(
+    isPlayerAvailable: Boolean,
+    targetMediaId: String?,
+    currentMediaId: String?,
+): QueueRadioAction =
+    when {
+        !isPlayerAvailable || targetMediaId.isNullOrBlank() -> QueueRadioAction.NONE
+        targetMediaId == currentMediaId -> QueueRadioAction.START_SEAMLESS
+        else -> QueueRadioAction.PLAY_RADIO_QUEUE
+    }

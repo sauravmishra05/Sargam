@@ -27,6 +27,8 @@ import coil3.request.crossfade
 import coil3.toBitmap
 import com.metrolist.music.MainActivity
 import com.metrolist.music.R
+import com.metrolist.music.auth.SessionIdentity
+import com.metrolist.music.auth.UserSessionDataManager
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.Playlist
 import com.metrolist.music.di.ApplicationScope
@@ -34,16 +36,20 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.flow.debounce
+import timber.log.Timber
 import java.time.LocalDateTime
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -54,22 +60,33 @@ class PlaylistWidgetManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val database: MusicDatabase,
     @ApplicationScope private val applicationScope: CoroutineScope,
+    private val userSessionDataManager: UserSessionDataManager,
 ) {
     private val imageLoader
         get() = context.imageLoader
-    @Volatile
+    private val stateMutex = Mutex()
+    private val renderMutex = Mutex()
+    private val artworkCacheLock = Any()
+
     private var cachedArtworkUri: String? = null
-    @Volatile
     private var cachedAlbumArt: Bitmap? = null
-    @Volatile
     private var cachedRoundedAlbumArt: Bitmap? = null
-    @Volatile
     private var cachedRoundedSource: Bitmap? = null
     private val fallbackArtworkCache = ConcurrentHashMap<FallbackArtworkKey, Bitmap>()
     private val roundedAppIconCache = ConcurrentHashMap<Int, Bitmap>()
 
-    @Volatile
-    private var lastWidgetState = WidgetState(
+    private var lastSessionUid: String? = null
+
+    private var lastWidgetState = idleWidgetState()
+
+    private var stateGeneration: Long = 0L
+    private var quickPickGeneration: Long = 0L
+
+    init {
+        observeQuickPickChanges()
+    }
+
+    private fun idleWidgetState() = WidgetState(
         title = context.getString(R.string.not_playing),
         artist = context.getString(R.string.choose_something_below),
         artworkUri = null,
@@ -79,55 +96,207 @@ class PlaylistWidgetManager @Inject constructor(
         currentPosition = 0,
     )
 
-    init {
-        observeQuickPickChanges()
+    fun clearArtworkCache() {
+        synchronized(artworkCacheLock) {
+            clearArtworkCacheLocked()
+        }
+    }
+
+    private fun clearArtworkCacheLocked() {
+        cachedArtworkUri = null
+        cachedAlbumArt = null
+        cachedRoundedAlbumArt = null
+        cachedRoundedSource = null
     }
 
     suspend fun updateIdleWidgets() {
-        updateWidgets(
-            title = context.getString(R.string.not_playing),
-            artist = context.getString(R.string.choose_something_below),
-            artworkUri = null,
-            isPlaying = false,
-            isLiked = false,
-            duration = 0,
-            currentPosition = 0,
-        )
+        val plan = stateMutex.withLock {
+            clearArtworkCache()
+            val idle = idleWidgetState()
+            prepareWidgetUpdateLocked(
+                title = idle.title,
+                artist = idle.artist,
+                artworkUri = idle.artworkUri,
+                isPlaying = idle.isPlaying,
+                isLiked = idle.isLiked,
+                duration = idle.duration,
+                currentPosition = idle.currentPosition,
+            )
+        }
+        executeRenderPlan(plan)
     }
 
     suspend fun updateIdleWidget(
         appWidgetId: Int,
         options: Bundle,
     ) {
+        val plan = stateMutex.withLock {
+            val currentUid = userSessionDataManager.workspaceKey
+            val isSignedIn = currentUid != null
+            val state = if (isSignedIn && lastSessionUid == currentUid) {
+                lastWidgetState
+            } else {
+                lastSessionUid = if (isSignedIn) currentUid else null
+                clearArtworkCache()
+                idleWidgetState().also {
+                    lastWidgetState = it
+                    stateGeneration++
+                }
+            }
+            val (artUri, artBitmap) = synchronized(artworkCacheLock) {
+                cachedArtworkUri to cachedAlbumArt
+            }
+            RenderPlan(
+                targetGeneration = stateGeneration,
+                targetQuickPickGeneration = null,
+                targetUid = currentUid,
+                state = state,
+                cachedArtworkUri = artUri,
+                cachedAlbumArt = artBitmap,
+            )
+        }
+
         val appWidgetManager = AppWidgetManager.getInstance(context)
-        val state = lastWidgetState
-        val albumArt = getCachedAlbumArt(state.artworkUri)
-        val quickPicks = buildQuickPicks()
+        val isSignedIn = plan.targetUid != null
+        val (fetchedAlbumArt, needsArtworkCacheUpdate) = resolveAlbumArtOutsideLock(plan, isSignedIn)
+        val quickPicks = if (isSignedIn) buildQuickPicks(plan.targetUid) else emptyList()
+        val maxQuickPicks = balancedDisplayCount(quickPicks.size, maxQuickPicksForSize(options))
+        val quickPickBitmaps = preloadQuickPickBitmaps(quickPicks, maxQuickPicks)
+        val roundedAlbumArt = prepareRoundedAlbumArtOutsideLock(
+            plan = plan,
+            isSignedIn = isSignedIn,
+            fetchedAlbumArt = fetchedAlbumArt,
+            needsArtworkCacheUpdate = needsArtworkCacheUpdate,
+        )
         val views = createRemoteViews(
             options = options,
-            title = state.title,
-            artist = state.artist,
-            albumArt = albumArt,
-            isPlaying = state.isPlaying,
-            isLiked = state.isLiked,
-            duration = state.duration,
-            currentPosition = state.currentPosition,
+            title = plan.state.title,
+            artist = plan.state.artist,
+            roundedAlbumArt = roundedAlbumArt,
+            isPlaying = plan.state.isPlaying,
+            isLiked = plan.state.isLiked,
+            duration = plan.state.duration,
+            currentPosition = plan.state.currentPosition,
             quickPicks = quickPicks,
+            quickPickBitmaps = quickPickBitmaps,
         )
-        appWidgetManager.updateAppWidget(appWidgetId, views)
+
+        renderMutex.withLock {
+            val committed = stateMutex.withLock {
+                if (!isPlanStillCurrentLocked(plan)) {
+                    return@withLock false
+                }
+                commitArtworkCacheLocked(
+                    isSignedIn = isSignedIn,
+                    artworkUri = plan.state.artworkUri,
+                    fetchedAlbumArt = fetchedAlbumArt,
+                    roundedAlbumArt = roundedAlbumArt,
+                    needsArtworkCacheUpdate = needsArtworkCacheUpdate,
+                )
+                true
+            }
+            if (committed) {
+                appWidgetManager.updateAppWidget(appWidgetId, views)
+            }
+        }
     }
 
-    private suspend fun refreshWidgetsFromLastState() {
-        val state = lastWidgetState
-        updateWidgets(
-            title = state.title,
-            artist = state.artist,
-            artworkUri = state.artworkUri,
-            isPlaying = state.isPlaying,
-            isLiked = state.isLiked,
-            duration = state.duration,
-            currentPosition = state.currentPosition,
+    suspend fun onSessionChanged(activeUid: String?) {
+        val plan = stateMutex.withLock {
+            prepareSessionChangedLocked(activeUid)
+        }
+        executeRenderPlan(plan)
+    }
+
+    private fun prepareSessionChangedLocked(activeUid: String?): RenderPlan {
+        val currentUid = userSessionDataManager.workspaceKey
+        val isSignedIn = activeUid != null && currentUid == activeUid
+        val changed = activeUid == null || !isSignedIn || activeUid != lastSessionUid
+        lastSessionUid = if (isSignedIn) activeUid else null
+        if (changed) {
+            clearArtworkCache()
+            lastWidgetState = idleWidgetState()
+        }
+        val targetGen = ++stateGeneration
+        val (artUri, artBitmap) = synchronized(artworkCacheLock) {
+            cachedArtworkUri to cachedAlbumArt
+        }
+        return RenderPlan(
+            targetGeneration = targetGen,
+            targetQuickPickGeneration = null,
+            targetUid = if (isSignedIn) activeUid else null,
+            state = lastWidgetState,
+            cachedArtworkUri = artUri,
+            cachedAlbumArt = artBitmap,
         )
+    }
+
+    private fun prepareWidgetUpdateLocked(
+        title: String,
+        artist: String,
+        artworkUri: String?,
+        isPlaying: Boolean,
+        isLiked: Boolean,
+        duration: Long,
+        currentPosition: Long,
+    ): RenderPlan {
+        val currentUid = userSessionDataManager.workspaceKey
+        val isSignedIn = currentUid != null
+        val effectiveState = if (isSignedIn) {
+            if (lastSessionUid != currentUid) {
+                clearArtworkCache()
+                lastSessionUid = currentUid
+            }
+            WidgetState(
+                title = title,
+                artist = artist,
+                artworkUri = artworkUri,
+                isPlaying = isPlaying,
+                isLiked = isLiked,
+                duration = duration,
+                currentPosition = currentPosition,
+            )
+        } else {
+            lastSessionUid = null
+            clearArtworkCache()
+            idleWidgetState()
+        }
+        lastWidgetState = effectiveState
+        val targetGen = ++stateGeneration
+        val (artUri, artBitmap) = synchronized(artworkCacheLock) {
+            cachedArtworkUri to cachedAlbumArt
+        }
+        return RenderPlan(
+            targetGeneration = targetGen,
+            targetQuickPickGeneration = null,
+            targetUid = currentUid,
+            state = effectiveState,
+            cachedArtworkUri = artUri,
+            cachedAlbumArt = artBitmap,
+        )
+    }
+
+    private fun prepareQuickPickRefreshLocked(currentUid: String): RenderPlan {
+        val targetQuickPickGen = ++quickPickGeneration
+        val (artUri, artBitmap) = synchronized(artworkCacheLock) {
+            cachedArtworkUri to cachedAlbumArt
+        }
+        return RenderPlan(
+            targetGeneration = stateGeneration,
+            targetQuickPickGeneration = targetQuickPickGen,
+            targetUid = currentUid,
+            state = lastWidgetState,
+            cachedArtworkUri = artUri,
+            cachedAlbumArt = artBitmap,
+        )
+    }
+
+    private fun isPlanStillCurrentLocked(plan: RenderPlan): Boolean {
+        if (stateGeneration != plan.targetGeneration) return false
+        if (plan.targetQuickPickGeneration != null && quickPickGeneration != plan.targetQuickPickGeneration) {
+            return false
+        }
+        return userSessionDataManager.workspaceKey == plan.targetUid
     }
 
     suspend fun updateWidgets(
@@ -139,38 +308,144 @@ class PlaylistWidgetManager @Inject constructor(
         duration: Long = 0,
         currentPosition: Long = 0,
     ) {
-        lastWidgetState = WidgetState(
-            title = title,
-            artist = artist,
-            artworkUri = artworkUri,
-            isPlaying = isPlaying,
-            isLiked = isLiked,
-            duration = duration,
-            currentPosition = currentPosition,
-        )
+        val plan = stateMutex.withLock {
+            prepareWidgetUpdateLocked(
+                title = title,
+                artist = artist,
+                artworkUri = artworkUri,
+                isPlaying = isPlaying,
+                isLiked = isLiked,
+                duration = duration,
+                currentPosition = currentPosition,
+            )
+        }
+        executeRenderPlan(plan)
+    }
 
+    private suspend fun executeRenderPlan(plan: RenderPlan) {
         val appWidgetManager = AppWidgetManager.getInstance(context)
         val componentName = ComponentName(context, PlaylistWidgetReceiver::class.java)
         val widgetIds = appWidgetManager.getAppWidgetIds(componentName)
         if (widgetIds.isEmpty()) return
 
-        val albumArt = getCachedAlbumArt(artworkUri)
-        val quickPicks = buildQuickPicks()
-
-        widgetIds.forEach { widgetId ->
-            val options = appWidgetManager.getAppWidgetOptions(widgetId)
-            val views = createRemoteViews(
+        val widgetOptions = widgetIds.map { it to appWidgetManager.getAppWidgetOptions(it) }
+        val isSignedIn = plan.targetUid != null
+        val (fetchedAlbumArt, needsArtworkCacheUpdate) = resolveAlbumArtOutsideLock(plan, isSignedIn)
+        val quickPicks = if (isSignedIn) buildQuickPicks(plan.targetUid) else emptyList()
+        val maxQuickPicks = widgetOptions.maxOfOrNull { (_, options) ->
+            balancedDisplayCount(quickPicks.size, maxQuickPicksForSize(options))
+        } ?: 0
+        val quickPickBitmaps = preloadQuickPickBitmaps(quickPicks, maxQuickPicks)
+        val roundedAlbumArt = prepareRoundedAlbumArtOutsideLock(
+            plan = plan,
+            isSignedIn = isSignedIn,
+            fetchedAlbumArt = fetchedAlbumArt,
+            needsArtworkCacheUpdate = needsArtworkCacheUpdate,
+        )
+        val preparedViews = widgetOptions.map { (widgetId, options) ->
+            widgetId to createRemoteViews(
                 options = options,
-                title = title,
-                artist = artist,
-                albumArt = albumArt,
-                isPlaying = isPlaying,
-                isLiked = isLiked,
-                duration = duration,
-                currentPosition = currentPosition,
+                title = plan.state.title,
+                artist = plan.state.artist,
+                roundedAlbumArt = roundedAlbumArt,
+                isPlaying = plan.state.isPlaying,
+                isLiked = plan.state.isLiked,
+                duration = plan.state.duration,
+                currentPosition = plan.state.currentPosition,
                 quickPicks = quickPicks,
+                quickPickBitmaps = quickPickBitmaps,
             )
-            appWidgetManager.updateAppWidget(widgetId, views)
+        }
+
+        renderMutex.withLock {
+            val committed = stateMutex.withLock {
+                if (!isPlanStillCurrentLocked(plan)) {
+                    return@withLock false
+                }
+                commitArtworkCacheLocked(
+                    isSignedIn = isSignedIn,
+                    artworkUri = plan.state.artworkUri,
+                    fetchedAlbumArt = fetchedAlbumArt,
+                    roundedAlbumArt = roundedAlbumArt,
+                    needsArtworkCacheUpdate = needsArtworkCacheUpdate,
+                )
+                true
+            }
+            if (committed) {
+                preparedViews.forEach { (widgetId, views) ->
+                    appWidgetManager.updateAppWidget(widgetId, views)
+                }
+            }
+        }
+    }
+
+    private suspend fun resolveAlbumArtOutsideLock(
+        plan: RenderPlan,
+        isSignedIn: Boolean,
+    ): Pair<Bitmap?, Boolean> {
+        val artworkUri = plan.state.artworkUri
+        if (!isSignedIn || artworkUri == null) {
+            return null to false
+        }
+        if (artworkUri == plan.cachedArtworkUri && plan.cachedAlbumArt != null) {
+            return plan.cachedAlbumArt to false
+        }
+        return loadBitmap(artworkUri, 240) to true
+    }
+
+    private suspend fun preloadQuickPickBitmaps(
+        quickPicks: List<QuickPick>,
+        maxCount: Int,
+    ): Map<String, Bitmap?> {
+        if (maxCount <= 0 || quickPicks.isEmpty()) return emptyMap()
+        val result = HashMap<String, Bitmap?>(maxCount)
+        quickPicks.take(maxCount).forEach { item ->
+            result[item.key] = item.thumbnailUrl?.let { loadBitmap(it, 180) }
+        }
+        return result
+    }
+
+    private fun prepareRoundedAlbumArtOutsideLock(
+        plan: RenderPlan,
+        isSignedIn: Boolean,
+        fetchedAlbumArt: Bitmap?,
+        needsArtworkCacheUpdate: Boolean,
+    ): Bitmap? {
+        if (!isSignedIn || plan.state.artworkUri == null || fetchedAlbumArt == null) {
+            return null
+        }
+        if (!needsArtworkCacheUpdate) {
+            synchronized(artworkCacheLock) {
+                val cached = cachedRoundedAlbumArt
+                if (cached != null && cachedRoundedSource === fetchedAlbumArt) {
+                    return cached
+                }
+            }
+        }
+        return getRoundedCornerBitmap(fetchedAlbumArt, 36f)
+    }
+
+    private fun commitArtworkCacheLocked(
+        isSignedIn: Boolean,
+        artworkUri: String?,
+        fetchedAlbumArt: Bitmap?,
+        roundedAlbumArt: Bitmap?,
+        needsArtworkCacheUpdate: Boolean,
+    ) = synchronized(artworkCacheLock) {
+        if (!isSignedIn || artworkUri == null) {
+            clearArtworkCacheLocked()
+            return@synchronized
+        }
+        if (needsArtworkCacheUpdate) {
+            cachedAlbumArt = fetchedAlbumArt
+            cachedArtworkUri = artworkUri.takeIf { fetchedAlbumArt != null }
+        }
+        if (fetchedAlbumArt != null && roundedAlbumArt != null) {
+            cachedRoundedSource = fetchedAlbumArt
+            cachedRoundedAlbumArt = roundedAlbumArt
+        } else if (needsArtworkCacheUpdate) {
+            cachedRoundedSource = null
+            cachedRoundedAlbumArt = null
         }
     }
 
@@ -222,39 +497,69 @@ class PlaylistWidgetManager @Inject constructor(
                     )
                 }
             },
-        ) { speedDial, playlists, likedSongs, downloadedSongs, topSongs ->
+            userSessionDataManager.sessionIdentity.map { identity ->
+                when (identity) {
+                    SessionIdentity.SignedOut -> null
+                    is SessionIdentity.LocalGuest ->
+                        "${UserSessionDataManager.LOCAL_GUEST_WORKSPACE_PREFIX}${identity.localGuestId}"
+                    is SessionIdentity.GoogleAuthenticated -> identity.uid
+                }
+            }.distinctUntilChanged(),
+        ) { args ->
+            @Suppress("UNCHECKED_CAST")
             QuickPickSnapshot(
-                speedDial = speedDial,
-                playlists = playlists,
-                likedSongs = likedSongs,
-                downloadedSongs = downloadedSongs,
-                topSongs = topSongs,
+                speedDial = args[0] as List<SpeedDialSnapshot>,
+                playlists = args[1] as List<PlaylistSnapshot>,
+                likedSongs = args[2] as List<SongSnapshot>,
+                downloadedSongs = args[3] as List<SongSnapshot>,
+                topSongs = args[4] as List<SongSnapshot>,
+                activeUid = args[5] as String?,
             )
         }
             .distinctUntilChanged()
             .debounce(500L)
-            .onEach { refreshWidgetsFromLastState() }
+            .onEach { snapshot ->
+                try {
+                    val plan = stateMutex.withLock {
+                        val currentUid = userSessionDataManager.workspaceKey
+                        when {
+                            currentUid == null && lastSessionUid == null -> null
+                            currentUid == null || currentUid != lastSessionUid -> prepareSessionChangedLocked(currentUid)
+                            snapshot.activeUid == currentUid -> prepareQuickPickRefreshLocked(currentUid)
+                            else -> null
+                        }
+                    }
+                    if (plan != null) {
+                        executeRenderPlan(plan)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.tag("PlaylistWidgetManager").w(e, "Failed handling quick pick snapshot")
+                }
+            }
             .launchIn(applicationScope)
     }
 
-    private suspend fun createRemoteViews(
+    private fun createRemoteViews(
         options: Bundle,
         title: String,
         artist: String,
-        albumArt: Bitmap?,
+        roundedAlbumArt: Bitmap?,
         isPlaying: Boolean,
         isLiked: Boolean,
         duration: Long,
         currentPosition: Long,
         quickPicks: List<QuickPick>,
+        quickPickBitmaps: Map<String, Bitmap?>,
     ): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_playlist)
 
         views.setTextViewText(R.id.widget_playlist_song_title, title)
         views.setTextViewText(R.id.widget_playlist_artist_name, artist)
 
-        if (albumArt != null) {
-            views.setImageViewBitmap(R.id.widget_playlist_album_art, getRoundedAlbumArt(albumArt))
+        if (roundedAlbumArt != null) {
+            views.setImageViewBitmap(R.id.widget_playlist_album_art, roundedAlbumArt)
         } else {
             views.setImageViewBitmap(R.id.widget_playlist_album_art, getRoundedAppIcon(36f))
         }
@@ -291,14 +596,15 @@ class PlaylistWidgetManager @Inject constructor(
             getMusicWidgetIntent(MusicWidgetReceiver.ACTION_LIKE, 504),
         )
 
-        bindQuickPicks(views, options, quickPicks)
+        bindQuickPicks(views, options, quickPicks, quickPickBitmaps)
         return views
     }
 
-    private suspend fun bindQuickPicks(
+    private fun bindQuickPicks(
         views: RemoteViews,
         options: Bundle,
         quickPicks: List<QuickPick>,
+        quickPickBitmaps: Map<String, Bitmap?>,
     ) {
         val maxItems = maxQuickPicksForSize(options)
         val displayCount = balancedDisplayCount(quickPicks.size, maxItems)
@@ -330,8 +636,7 @@ class PlaylistWidgetManager @Inject constructor(
             views.setImageViewResource(slot.playIconId, R.drawable.ic_widget_play_low)
             views.setImageViewBitmap(
                 slot.artworkId,
-                item.thumbnailUrl
-                    ?.let { loadBitmap(it, 180) }
+                quickPickBitmaps[item.key]
                     ?.let { getRoundedCornerBitmap(it, 30f) }
                     ?: getFallbackArtwork(item, 30f),
             )
@@ -370,20 +675,44 @@ class PlaylistWidgetManager @Inject constructor(
         else -> emptySet()
     }
 
-    private suspend fun buildQuickPicks(): List<QuickPick> = withContext(Dispatchers.IO) {
-        val speedDialItemsDeferred = async { database.speedDialDao.getAll().first() }
-        val savedPlaylistsDeferred = async { database.playlistsByCreateDateAsc().first() }
-        val likedSongsDeferred = async { database.likedSongsByCreateDateAsc().first() }
-        val downloadedSongsDeferred = async { database.downloadedSongsByCreateDateAsc().first() }
-        val topSongsDeferred = async { database.mostPlayedSongs(fromTimeStamp = LocalDateTime.of(1970, 1, 1, 0, 0), limit = 50, offset = 0, toTimeStamp = LocalDateTime.now()).first() }
+    private suspend fun buildQuickPicks(expectedUid: String?): List<QuickPick> = withContext(Dispatchers.IO) {
+        if (expectedUid == null || userSessionDataManager.workspaceKey != expectedUid) {
+            return@withContext emptyList()
+        }
+        val (speedDialItems, savedPlaylists, likedSongs, downloadedSongs, topSongs) = try {
+            coroutineScope {
+                val speedDialItemsDeferred = async { database.speedDialDao.getAll().first() }
+                val savedPlaylistsDeferred = async { database.playlistsByCreateDateAsc().first() }
+                val likedSongsDeferred = async { database.likedSongsByCreateDateAsc().first() }
+                val downloadedSongsDeferred = async { database.downloadedSongsByCreateDateAsc().first() }
+                val topSongsDeferred = async {
+                    database.mostPlayedSongs(
+                        fromTimeStamp = LocalDateTime.of(1970, 1, 1, 0, 0),
+                        limit = 50,
+                        offset = 0,
+                        toTimeStamp = LocalDateTime.now(),
+                    ).first()
+                }
+                QuickPicksDbSnapshot(
+                    speedDialItems = speedDialItemsDeferred.await(),
+                    savedPlaylists = savedPlaylistsDeferred.await(),
+                    likedSongs = likedSongsDeferred.await(),
+                    downloadedSongs = downloadedSongsDeferred.await(),
+                    topSongs = topSongsDeferred.await(),
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.tag("PlaylistWidgetManager").w(e, "Failed loading quick picks during session/database transition")
+            return@withContext emptyList()
+        }
+        if (userSessionDataManager.workspaceKey != expectedUid) {
+            return@withContext emptyList()
+        }
 
         val result = mutableListOf<QuickPick>()
         val seen = mutableSetOf<String>()
-        val speedDialItems = speedDialItemsDeferred.await()
-        val savedPlaylists = savedPlaylistsDeferred.await()
-        val likedSongs = likedSongsDeferred.await()
-        val downloadedSongs = downloadedSongsDeferred.await()
-        val topSongs = topSongsDeferred.await()
 
         fun add(item: QuickPick) {
             if (seen.add(item.key)) result += item
@@ -491,35 +820,7 @@ class PlaylistWidgetManager @Inject constructor(
         )
     }
 
-    private suspend fun getCachedAlbumArt(artworkUri: String?): Bitmap? {
-        if (artworkUri == null) {
-            cachedArtworkUri = null
-            cachedAlbumArt = null
-            cachedRoundedAlbumArt = null
-            cachedRoundedSource = null
-            return null
-        }
 
-        if (artworkUri != cachedArtworkUri) {
-            val loaded = loadBitmap(artworkUri, 240)
-            cachedAlbumArt = loaded
-            cachedRoundedAlbumArt = null
-            cachedRoundedSource = null
-            cachedArtworkUri = artworkUri.takeIf { loaded != null }
-        }
-
-        return cachedAlbumArt
-    }
-
-    private fun getRoundedAlbumArt(albumArt: Bitmap): Bitmap {
-        val cached = cachedRoundedAlbumArt
-        if (cached != null && cachedRoundedSource === albumArt) return cached
-
-        return getRoundedCornerBitmap(albumArt, 36f).also {
-            cachedRoundedSource = albumArt
-            cachedRoundedAlbumArt = it
-        }
-    }
 
     private suspend fun loadBitmap(uri: String, size: Int): Bitmap? = withContext(Dispatchers.IO) {
         try {
@@ -579,7 +880,9 @@ class PlaylistWidgetManager @Inject constructor(
         val rect = RectF(0f, 0f, size.toFloat(), size.toFloat())
         canvas.drawRoundRect(rect, cornerRadius, cornerRadius, background)
 
-        val icon = context.getDrawable(item.fallbackIconRes)?.mutate()
+        val icon = runCatching {
+            context.getDrawable(item.fallbackIconRes)?.mutate()
+        }.getOrNull()
         icon?.setTint(Color.WHITE)
         val iconSize = 128
         val iconOffset = (size - iconSize) / 2
@@ -594,12 +897,18 @@ class PlaylistWidgetManager @Inject constructor(
         val cacheKey = cornerRadius.toInt()
         roundedAppIconCache[cacheKey]?.let { return it }
 
-        val drawable = context.packageManager.getApplicationIcon(context.packageName)
+        val drawable = runCatching {
+            context.packageManager.getApplicationIcon(context.packageName)
+        }.getOrElse {
+            runCatching { context.packageManager.getApplicationIcon(context.applicationInfo) }.getOrNull()
+        }
         val size = 300
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        drawable.setBounds(0, 0, size, size)
-        drawable.draw(canvas)
+        drawable?.apply {
+            setBounds(0, 0, size, size)
+            draw(canvas)
+        }
 
         return getRoundedCornerBitmap(bitmap, cornerRadius).also {
             roundedAppIconCache[cacheKey] = it
@@ -660,6 +969,23 @@ class PlaylistWidgetManager @Inject constructor(
         )
     }
 
+    private data class QuickPicksDbSnapshot(
+        val speedDialItems: List<com.metrolist.music.db.entities.SpeedDialItem>,
+        val savedPlaylists: List<Playlist>,
+        val likedSongs: List<com.metrolist.music.db.entities.Song>,
+        val downloadedSongs: List<com.metrolist.music.db.entities.Song>,
+        val topSongs: List<com.metrolist.music.db.entities.Song>,
+    )
+
+    private data class RenderPlan(
+        val targetGeneration: Long,
+        val targetQuickPickGeneration: Long?,
+        val targetUid: String?,
+        val state: WidgetState,
+        val cachedArtworkUri: String?,
+        val cachedAlbumArt: Bitmap?,
+    )
+
     private data class WidgetState(
         val title: String,
         val artist: String,
@@ -676,6 +1002,7 @@ class PlaylistWidgetManager @Inject constructor(
         val likedSongs: List<SongSnapshot>,
         val downloadedSongs: List<SongSnapshot>,
         val topSongs: List<SongSnapshot>,
+        val activeUid: String?,
     )
 
     private data class SpeedDialSnapshot(

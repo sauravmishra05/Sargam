@@ -33,7 +33,6 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.ProvideTextStyle
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -44,7 +43,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.pointer.pointerInput
@@ -53,13 +51,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.window.DialogProperties
-import com.metrolist.music.ui.theme.liquidGlassCard
 import com.metrolist.music.LocalNavController
 import com.metrolist.music.R
 import com.metrolist.music.ui.screens.settings.AccountSettings
@@ -75,29 +71,14 @@ fun DefaultDialog(
     horizontalAlignment: Alignment.Horizontal = Alignment.CenterHorizontally,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val isPureBlack = isDark && MaterialTheme.colorScheme.background == Color.Black
-    val dialogGlassBg = when {
-        isPureBlack -> Color(0xEE090C10)
-        isDark -> Color(0xE0161E28)
-        else -> Color(0xF2FFFFFF)
-    }
-
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Surface(
-            modifier = Modifier
-                .padding(24.dp)
-                .liquidGlassCard(
-                    shape = RoundedCornerShape(28.dp),
-                    backgroundColor = dialogGlassBg,
-                    elevation = 12.dp,
-                ),
+        SargamGlassDialogSurface(
+            modifier = Modifier.padding(24.dp),
             shape = RoundedCornerShape(28.dp),
-            color = Color.Transparent,
-            tonalElevation = 0.dp,
+            elevation = 12.dp,
         ) {
             Column(
                 horizontalAlignment = horizontalAlignment,
@@ -178,15 +159,13 @@ fun AccountSettingsDialog(
                     },
             contentAlignment = Alignment.TopCenter,
         ) {
-            Surface(
+            SargamGlassDialogSurface(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .padding(top = 72.dp, start = 16.dp, end = 16.dp)
-                        .clip(RoundedCornerShape(28.dp)),
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 8.dp,
+                        .padding(top = 72.dp, start = 16.dp, end = 16.dp),
+                shape = RoundedCornerShape(28.dp),
+                elevation = 12.dp,
             ) {
                 AccountSettings(
                     navController = navController,
@@ -266,11 +245,10 @@ fun ListDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Surface(
+        SargamGlassDialogSurface(
             modifier = Modifier.padding(24.dp),
-            shape = AlertDialogDefaults.shape,
-            color = AlertDialogDefaults.containerColor,
-            tonalElevation = AlertDialogDefaults.TonalElevation,
+            shape = RoundedCornerShape(28.dp),
+            elevation = 12.dp,
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -316,6 +294,7 @@ fun TextFieldDialog(
     maxLines: Int = if (singleLine) 1 else 10,
     isInputValid: (String) -> Boolean = { it.isNotEmpty() },
     keyboardType: KeyboardType = KeyboardType.Text,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
     onDone: (String) -> Unit = {},
     // new multi-field support
     textFields: List<Pair<String, TextFieldValue>>? = null,
@@ -376,6 +355,7 @@ fun TextFieldDialog(
                         placeholder = { Text(label) },
                         singleLine = singleLine,
                         maxLines = maxLines,
+                        visualTransformation = visualTransformation,
                         colors = OutlinedTextFieldDefaults.colors(),
                         keyboardOptions =
                             KeyboardOptions(
@@ -416,6 +396,7 @@ fun TextFieldDialog(
                         placeholder = placeholder,
                         singleLine = singleLine,
                         maxLines = maxLines,
+                        visualTransformation = visualTransformation,
                         colors = OutlinedTextFieldDefaults.colors(),
                         keyboardOptions =
                             KeyboardOptions(

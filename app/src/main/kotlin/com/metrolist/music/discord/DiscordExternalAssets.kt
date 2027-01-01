@@ -38,11 +38,12 @@ object DiscordExternalAssets {
         if (imageUrl.isBlank()) return null
         if (imageUrl.startsWith("mp:")) return imageUrl
 
+        val sanitizedUrl = imageUrl.substringBefore('?').take(60)
         cache[imageUrl]?.let {
-            Timber.tag(TAG).d("resolve: cache hit for %s -> %s", imageUrl.take(60), it)
+            Timber.tag(TAG).d("resolve: cache hit for %s", sanitizedUrl)
             return it
         }
-        Timber.tag(TAG).d("resolve: cache miss for %s, calling API", imageUrl.take(60))
+        Timber.tag(TAG).d("resolve: cache miss for %s, calling API", sanitizedUrl)
 
         return try {
             val response = client.post(EXTERNAL_ASSETS_API.format(appId)) {
@@ -63,17 +64,17 @@ object DiscordExternalAssets {
                     val result = "mp:$assetPath"
                     cache[imageUrl] = result
                     trimCache()
-                    Timber.tag(TAG).i("external-assets: resolved %s -> %s", imageUrl.take(60), result)
+                    Timber.tag(TAG).i("external-assets: resolved %s", sanitizedUrl)
                     return result
                 } else {
-                    Timber.tag(TAG).w("external-assets: no path in response for %s: %s", imageUrl.take(60), body.take(200))
+                    Timber.tag(TAG).w("external-assets: no path in response for %s (HTTP %d)", sanitizedUrl, statusCode)
                 }
             } else {
-                Timber.tag(TAG).w("external-assets: HTTP %d for %s: %s", statusCode, imageUrl.take(60), body.take(200))
+                Timber.tag(TAG).w("external-assets: HTTP %d for %s", statusCode, sanitizedUrl)
             }
             null
         } catch (e: Exception) {
-            Timber.tag(TAG).e(e, "external-assets: failed for %s", imageUrl.take(60))
+            Timber.tag(TAG).e(e, "external-assets: failed for %s", sanitizedUrl)
             null
         }
     }

@@ -12,6 +12,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.Artist
+import com.metrolist.innertube.pages.AlbumPage
+import com.metrolist.innertube.pages.ArtistPage
 import com.metrolist.music.constants.HideVideoSongsKey
 import com.metrolist.music.constants.LastMonthlyMostPlaylistSyncKey
 import com.metrolist.music.constants.LastWeeklyMostPlaylistSyncKey
@@ -51,12 +53,22 @@ import kotlin.collections.emptyList
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
-class StatsViewModel
-@Inject
-constructor(
+class StatsViewModel internal constructor(
     @ApplicationContext private val context: Context,
     val database: MusicDatabase,
+    private val fetchAlbum: suspend (String) -> Result<AlbumPage>,
+    private val fetchArtist: suspend (String) -> Result<ArtistPage>,
 ) : ViewModel() {
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        database: MusicDatabase,
+    ) : this(
+        context = context,
+        database = database,
+        fetchAlbum = { id -> YouTube.album(id) },
+        fetchArtist = { id -> YouTube.artist(id) },
+    )
     private val periodicMostPlaylistSyncMutex = Mutex()
     val selectedOption = MutableStateFlow(OptionStats.CONTINUOUS)
     val indexChips = MutableStateFlow(0)
@@ -72,16 +84,18 @@ constructor(
             context.dataStore.data.map { it[HideVideoSongsKey] ?: false }.distinctUntilChanged()
         ) { first, second, third -> Triple(first, second, third) }
             .flatMapLatest { (selection, t, hideVideoSongs) ->
+                val fromTimeStamp = statToPeriod(selection, t)
+                val toTimeStamp =
+                    if (selection == OptionStats.CONTINUOUS || t == 0) {
+                        LocalDateTime.now()
+                    } else {
+                        statToPeriod(selection, t - 1).minusNanos(1_000_000)
+                    }
                 database
                     .mostPlayedSongsStats(
-                        fromTimeStamp = statToPeriod(selection, t),
+                        fromTimeStamp = fromTimeStamp,
                         limit = -1,
-                        toTimeStamp =
-                        if (selection == OptionStats.CONTINUOUS || t == 0) {
-                            LocalDateTime.now()
-                        } else {
-                            statToPeriod(selection, t - 1)
-                        },
+                        toTimeStamp = toTimeStamp,
                     ).map { songs ->
                         if (hideVideoSongs) songs.filter { !it.isVideo } else songs
                     }
@@ -94,16 +108,18 @@ constructor(
             context.dataStore.data.map { it[HideVideoSongsKey] ?: false }.distinctUntilChanged()
         ) { first, second, third -> Triple(first, second, third) }
             .flatMapLatest { (selection, t, hideVideoSongs) ->
+                val fromTimeStamp = statToPeriod(selection, t)
+                val toTimeStamp =
+                    if (selection == OptionStats.CONTINUOUS || t == 0) {
+                        LocalDateTime.now()
+                    } else {
+                        statToPeriod(selection, t - 1).minusNanos(1_000_000)
+                    }
                 database
                     .mostPlayedSongs(
-                        fromTimeStamp = statToPeriod(selection, t),
+                        fromTimeStamp = fromTimeStamp,
                         limit = -1,
-                        toTimeStamp =
-                        if (selection == OptionStats.CONTINUOUS || t == 0) {
-                            LocalDateTime.now()
-                        } else {
-                            statToPeriod(selection, t - 1)
-                        },
+                        toTimeStamp = toTimeStamp,
                     ).map { songs ->
                         if (hideVideoSongs) songs.filter { !it.song.isVideo } else songs
                     }
@@ -115,16 +131,18 @@ constructor(
             indexChips,
         ) { first, second -> Pair(first, second) }
             .flatMapLatest { (selection, t) ->
+                val fromTimeStamp = statToPeriod(selection, t)
+                val toTimeStamp =
+                    if (selection == OptionStats.CONTINUOUS || t == 0) {
+                        LocalDateTime.now()
+                    } else {
+                        statToPeriod(selection, t - 1).minusNanos(1_000_000)
+                    }
                 database
                     .mostPlayedArtists(
-                        statToPeriod(selection, t),
+                        fromTimeStamp,
                         limit = -1,
-                        toTimeStamp =
-                        if (selection == OptionStats.CONTINUOUS || t == 0) {
-                            LocalDateTime.now()
-                        } else {
-                            statToPeriod(selection, t - 1)
-                        },
+                        toTimeStamp = toTimeStamp,
                     ).map { artists ->
                         artists.filter { it.artist.isYouTubeArtist }
                     }
@@ -136,15 +154,17 @@ constructor(
             indexChips,
         ) { first, second -> Pair(first, second) }
             .flatMapLatest { (selection, t) ->
-                database.mostPlayedAlbums(
-                    statToPeriod(selection, t),
-                    limit = -1,
-                    toTimeStamp =
+                val fromTimeStamp = statToPeriod(selection, t)
+                val toTimeStamp =
                     if (selection == OptionStats.CONTINUOUS || t == 0) {
                         LocalDateTime.now()
                     } else {
-                        statToPeriod(selection, t - 1)
-                    },
+                        statToPeriod(selection, t - 1).minusNanos(1_000_000)
+                    }
+                database.mostPlayedAlbums(
+                    fromTimeStamp,
+                    limit = -1,
+                    toTimeStamp = toTimeStamp,
                 )
             }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
@@ -405,7 +425,7 @@ constructor(
                             LocalDateTime.now()
                         ) > Duration.ofDays(10)
                     }.forEach { artist ->
-                        YouTube.artist(artist.id).onSuccess { artistPage ->
+                        fetchArtist(artist.id).onSuccess { artistPage ->
                             database.query {
                                 update(artist, artistPage)
                             }
@@ -419,8 +439,7 @@ constructor(
                     .filter {
                         it.album.songCount == 0
                     }.forEach { album ->
-                        YouTube
-                            .album(album.id)
+                        fetchAlbum(album.id)
                             .onSuccess { albumPage ->
                                 database.query {
                                     update(album.album, albumPage, album.artists)
@@ -428,9 +447,7 @@ constructor(
                             }.onFailure {
                                 reportException(it)
                                 if (it.message?.contains("NOT_FOUND") == true) {
-                                    database.query {
-                                        delete(album.album)
-                                    }
+                                    deleteAlbumIfSafeOnNotFound(database, album.album)
                                 }
                             }
                     }

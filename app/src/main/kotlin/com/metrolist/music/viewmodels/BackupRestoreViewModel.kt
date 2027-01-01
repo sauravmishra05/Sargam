@@ -19,19 +19,27 @@ import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.ArtistEntity
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.db.entities.SongEntity
-import com.metrolist.music.extensions.tryOrNull
 import com.metrolist.music.extensions.zipInputStream
 import com.metrolist.music.extensions.zipOutputStream
 import com.metrolist.music.playback.MusicService
 import com.metrolist.music.playback.MusicService.Companion.PERSISTENT_AUTOMIX_FILE
 import com.metrolist.music.playback.MusicService.Companion.PERSISTENT_PLAYER_STATE_FILE
 import com.metrolist.music.playback.MusicService.Companion.PERSISTENT_QUEUE_FILE
+import com.metrolist.music.utils.BackupArchiveCrypto
+import com.metrolist.music.utils.BackupContainerFormat
+import com.metrolist.music.utils.BackupCryptoException
 import com.metrolist.music.utils.BackupPreferencesSanitizer
+import com.metrolist.music.utils.RestoreJournalRecord
+import com.metrolist.music.utils.RestoreStage
+import com.metrolist.music.utils.RestoreTransactionManager
 import com.metrolist.music.utils.SanitizedBackupResult
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.reportException
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -40,12 +48,32 @@ import timber.log.Timber
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.UUID
 import java.util.zip.ZipEntry
 import javax.inject.Inject
 
+internal data class BackupArchiveLimits(
+    val maxEntries: Int = BackupArchiveCrypto.MAX_BACKUP_ZIP_ENTRIES,
+    val maxSettingsEntryBytes: Long = BackupArchiveCrypto.MAX_SETTINGS_ENTRY_BYTES,
+    val maxDatabaseEntryBytes: Long = BackupArchiveCrypto.MAX_DATABASE_ENTRY_BYTES,
+    val maxWalOrShmEntryBytes: Long = BackupArchiveCrypto.MAX_WAL_OR_SHM_ENTRY_BYTES,
+    val maxTotalUncompressedBytes: Long = BackupArchiveCrypto.MAX_TOTAL_UNCOMPRESSED_BYTES,
+    val maxDecryptedArchiveBytes: Long = BackupArchiveCrypto.MAX_DECRYPTED_ARCHIVE_BYTES,
+)
+
+internal data class ExtractedBackupSummary(
+    val foundSettings: Boolean,
+    val foundDatabase: Boolean,
+    val entryCount: Int,
+    val totalUncompressedBytes: Long,
+)
+
 data class BackupPreviewInfo(
     val isValidBackup: Boolean = false,
+    val isEncrypted: Boolean = false,
+    val isContentsValidated: Boolean = false,
     val hasSettings: Boolean = false,
     val hasDatabase: Boolean = false,
     val hasSkippedCredentials: Boolean = false,
@@ -55,6 +83,9 @@ data class BackupPreviewInfo(
 internal sealed interface RestoreResult {
     data object Success : RestoreResult
     data object IncompatibleDatabase : RestoreResult
+    data object PasswordRequired : RestoreResult
+    data object WrongPassword : RestoreResult
+    data object UnencryptedConfirmationRequired : RestoreResult
     data object Failed : RestoreResult
 }
 
@@ -91,6 +122,7 @@ internal data class RestoreTransactionHooks(
             snapshot = snapshot,
         )
     },
+    val afterJournalStage: suspend (RestoreStage) -> Unit = {},
 )
 
 data class CsvImportState(
@@ -106,30 +138,52 @@ data class ConvertedSongLog(
     val artists: String,
 )
 
+internal data class CsvPreviewOutcome(
+    val state: CsvImportState = CsvImportState(),
+    val errorMessage: String? = null,
+)
+
+internal data class CsvImportOutcome(
+    val songs: ArrayList<Song> = arrayListOf(),
+    val errorMessage: String? = null,
+)
+
 @HiltViewModel
 class BackupRestoreViewModel @Inject constructor(
     val database: MusicDatabase,
 ) : ViewModel() {
-    fun backup(context: Context, uri: Uri) {
+    fun backup(
+        context: Context,
+        uri: Uri,
+        password: CharArray,
+    ) {
         val appContext = context.applicationContext
+        val passwordCopy = password.copyOf()
+        password.fill('\u0000')
         viewModelScope.launch(Dispatchers.IO) {
-            createSanitizedBackup(appContext, uri)
-                .onSuccess {
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(appContext, R.string.backup_create_success, Toast.LENGTH_SHORT).show()
+            try {
+                createSanitizedBackup(appContext, uri, password = passwordCopy)
+                    .onSuccess {
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(appContext, R.string.backup_create_success, Toast.LENGTH_SHORT).show()
+                        }
+                    }.onFailure {
+                        reportException(it)
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(appContext, R.string.backup_create_failed, Toast.LENGTH_SHORT).show()
+                        }
                     }
-                }.onFailure {
-                    reportException(it)
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(appContext, R.string.backup_create_failed, Toast.LENGTH_SHORT).show()
-                    }
-                }
+            } finally {
+                passwordCopy.fill('\u0000')
+            }
         }
     }
 
     internal suspend fun createSanitizedBackup(
         context: Context,
         uri: Uri,
+        password: CharArray? = null,
+        pbkdf2Iterations: Int = BackupArchiveCrypto.DEFAULT_PBKDF2_ITERATIONS,
     ): Result<SanitizedBackupResult> = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         val stagingDir = File(appContext.cacheDir, "sargam_backup_${UUID.randomUUID()}")
@@ -155,33 +209,49 @@ class BackupRestoreViewModel @Inject constructor(
 
                     val dbPath = database.openHelper.writableDatabase.path
                     if (dbPath != null) {
-                        FileInputStream(dbPath).use { inputStream ->
-                            outputStream.putNextEntry(ZipEntry(InternalDatabase.DB_NAME))
-                            inputStream.copyTo(outputStream)
-                        }
+                        val stagedDbCopy = File(stagingDir, InternalDatabase.DB_NAME)
+                        File(dbPath).copyTo(stagedDbCopy, overwrite = true)
                         val walFile = File("$dbPath-wal")
                         if (walFile.exists()) {
-                            FileInputStream(walFile).use { inputStream ->
-                                outputStream.putNextEntry(ZipEntry("${InternalDatabase.DB_NAME}-wal"))
-                                inputStream.copyTo(outputStream)
-                            }
+                            walFile.copyTo(File(stagingDir, "${InternalDatabase.DB_NAME}-wal"), overwrite = true)
                         }
                         val shmFile = File("$dbPath-shm")
                         if (shmFile.exists()) {
-                            FileInputStream(shmFile).use { inputStream ->
-                                outputStream.putNextEntry(ZipEntry("${InternalDatabase.DB_NAME}-shm"))
-                                inputStream.copyTo(outputStream)
+                            shmFile.copyTo(File(stagingDir, "${InternalDatabase.DB_NAME}-shm"), overwrite = true)
+                        }
+                        runCatching {
+                            android.database.sqlite.SQLiteDatabase.openDatabase(
+                                stagedDbCopy.absolutePath,
+                                null,
+                                android.database.sqlite.SQLiteDatabase.OPEN_READWRITE,
+                            ).use { tempSqlite ->
+                                tempSqlite.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+                                tempSqlite.rawQuery("PRAGMA journal_mode=DELETE", null).use { it.moveToFirst() }
                             }
+                        }
+
+                        FileInputStream(stagedDbCopy).use { inputStream ->
+                            outputStream.putNextEntry(ZipEntry(InternalDatabase.DB_NAME))
+                            inputStream.copyTo(outputStream)
                         }
                     }
                 }
 
                 appContext.contentResolver.openOutputStream(uri)?.use { out ->
-                    stagedZipFile.inputStream().buffered().use { it.copyTo(out) }
+                    if (password != null) {
+                        BackupArchiveCrypto.encryptFileToStream(
+                            sourceZip = stagedZipFile,
+                            outputStream = out,
+                            password = password,
+                            iterations = pbkdf2Iterations,
+                        )
+                    } else {
+                        stagedZipFile.inputStream().buffered().use { it.copyTo(out) }
+                    }
                 } ?: error("Could not open backup destination stream")
 
                 Timber.tag("BACKUP").i(
-                    "Created sanitized backup (excludedKeys=${sanitizedResult.excludedKeyNames.size}, retainedKeys=${sanitizedResult.retainedKeyCount})",
+                    "Created sanitized backup (encrypted=${password != null}, excludedKeys=${sanitizedResult.excludedKeyNames.size}, retainedKeys=${sanitizedResult.retainedKeyCount})",
                 )
                 sanitizedResult
             }
@@ -190,21 +260,57 @@ class BackupRestoreViewModel @Inject constructor(
         }
     }
 
-    fun restore(context: Context, uri: Uri, clearAuthData: Boolean = false) {
+    fun restore(
+        context: Context,
+        uri: Uri,
+        clearAuthData: Boolean = false,
+        password: CharArray? = null,
+        allowUnencryptedBackup: Boolean = false,
+    ) {
         val appContext = context.applicationContext
+        val passwordCopy = password?.copyOf()
+        password?.fill('\u0000')
         viewModelScope.launch(Dispatchers.IO) {
-            when (restoreFromUri(appContext, uri, clearAuthData = clearAuthData, restartAppOnSuccess = true)) {
-                RestoreResult.Success -> Unit
-                RestoreResult.IncompatibleDatabase -> {
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(appContext, R.string.restore_database_incompatible, Toast.LENGTH_LONG).show()
+            try {
+                when (
+                    restoreFromUri(
+                        context = appContext,
+                        uri = uri,
+                        clearAuthData = clearAuthData,
+                        restartAppOnSuccess = true,
+                        password = passwordCopy,
+                        allowUnencryptedBackup = allowUnencryptedBackup,
+                    )
+                ) {
+                    RestoreResult.Success -> Unit
+                    RestoreResult.IncompatibleDatabase -> {
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(appContext, R.string.restore_database_incompatible, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    RestoreResult.PasswordRequired -> {
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(appContext, R.string.restore_password_required, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    RestoreResult.WrongPassword -> {
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(appContext, R.string.restore_wrong_password, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    RestoreResult.UnencryptedConfirmationRequired -> {
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(appContext, R.string.restore_unencrypted_confirm_required, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    RestoreResult.Failed -> {
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(appContext, R.string.restore_failed, Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
-                RestoreResult.Failed -> {
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(appContext, R.string.restore_failed, Toast.LENGTH_SHORT).show()
-                    }
-                }
+            } finally {
+                passwordCopy?.fill('\u0000')
             }
         }
     }
@@ -214,13 +320,17 @@ class BackupRestoreViewModel @Inject constructor(
         uri: Uri,
         clearAuthData: Boolean = false,
         restartAppOnSuccess: Boolean = true,
+        password: CharArray? = null,
+        allowUnencryptedBackup: Boolean = false,
         hooks: RestoreTransactionHooks = RestoreTransactionHooks(),
+        limits: BackupArchiveLimits = BackupArchiveLimits(),
     ): RestoreResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         val stagingDir = File(appContext.cacheDir, "sargam_restore_${UUID.randomUUID()}")
         stagingDir.mkdirs()
         val restoreDbFile = File(stagingDir, InternalDatabase.DB_NAME)
         val tempSettingsFile = File(stagingDir, SETTINGS_FILENAME)
+        val decryptedZipFile = File(stagingDir, "decrypted.zip")
 
         var stagedDbFile: File? = null
         var backupDbFile: File? = null
@@ -235,6 +345,7 @@ class BackupRestoreViewModel @Inject constructor(
         var shmBackedUp = false
         var dbPromoted = false
         var dbExistedBefore = false
+        var databaseClosedForRestore = false
 
         var previousPreferences: Preferences? = null
         var preferencesAttempted = false
@@ -243,9 +354,55 @@ class BackupRestoreViewModel @Inject constructor(
         val backedUpPersistentFiles = mutableListOf<Pair<File, File>>()
         var committed = false
         var mutationsStarted = false
+        var activeJournal: RestoreJournalRecord?
 
         try {
             Timber.tag("RESTORE").i("Starting secure restore (clearAuthData=$clearAuthData)")
+
+            val format = BackupArchiveCrypto.detectFormat(appContext, uri)
+            val zipInputSource: InputStream = when (format) {
+                BackupContainerFormat.ENCRYPTED -> {
+                    if (password == null || password.isEmpty()) {
+                        return@withContext RestoreResult.PasswordRequired
+                    }
+                    try {
+                        appContext.contentResolver.openInputStream(uri)?.use { encryptedStream ->
+                            BackupArchiveCrypto.decryptStreamToFile(
+                                inputStream = encryptedStream,
+                                destinationZip = decryptedZipFile,
+                                password = password,
+                                maxDecryptedBytes = limits.maxDecryptedArchiveBytes,
+                            )
+                        } ?: run {
+                            Timber.tag("RESTORE").e("Could not open encrypted backup input stream")
+                            return@withContext RestoreResult.Failed
+                        }
+                    } catch (_: BackupCryptoException.PasswordRequired) {
+                        return@withContext RestoreResult.PasswordRequired
+                    } catch (_: BackupCryptoException.AuthenticationFailed) {
+                        Timber.tag("RESTORE").w("Encrypted backup authentication failed (wrong password or tampered archive)")
+                        return@withContext RestoreResult.WrongPassword
+                    } catch (e: BackupCryptoException.InvalidFormat) {
+                        Timber.tag("RESTORE").w(e, "Invalid encrypted backup format")
+                        return@withContext RestoreResult.Failed
+                    }
+                    FileInputStream(decryptedZipFile)
+                }
+                BackupContainerFormat.LEGACY_ZIP -> {
+                    if (!allowUnencryptedBackup) {
+                        Timber.tag("RESTORE").w("Blocked silent restore of unencrypted backup without user confirmation")
+                        return@withContext RestoreResult.UnencryptedConfirmationRequired
+                    }
+                    appContext.contentResolver.openInputStream(uri) ?: run {
+                        Timber.tag("RESTORE").e("Could not open legacy backup input stream")
+                        return@withContext RestoreResult.Failed
+                    }
+                }
+                BackupContainerFormat.UNKNOWN -> {
+                    Timber.tag("RESTORE").w("Unrecognized backup file format")
+                    return@withContext RestoreResult.Failed
+                }
+            }
 
             val currentDbPath = database.openHelper.writableDatabase.path
             if (currentDbPath == null) {
@@ -253,47 +410,14 @@ class BackupRestoreViewModel @Inject constructor(
                 return@withContext RestoreResult.Failed
             }
 
-            var foundDb = false
-            var foundSettings = false
-
-            appContext.contentResolver.openInputStream(uri)?.use { raw ->
-                raw.zipInputStream().use { inputStream ->
-                    var entry = tryOrNull { inputStream.nextEntry }
-                    while (entry != null) {
-                        Timber.tag("RESTORE").i("Found zip entry: ${entry.name}")
-                        when (entry.name) {
-                            SETTINGS_FILENAME -> {
-                                foundSettings = true
-                                FileOutputStream(tempSettingsFile).use { out ->
-                                    inputStream.copyTo(out)
-                                }
-                            }
-                            InternalDatabase.DB_NAME -> {
-                                foundDb = true
-                                FileOutputStream(restoreDbFile).use { out ->
-                                    inputStream.copyTo(out)
-                                }
-                            }
-                            "${InternalDatabase.DB_NAME}-wal" -> {
-                                // Skip WAL — live WAL/SHM are handled safely below and replaced DB starts clean
-                            }
-                            "${InternalDatabase.DB_NAME}-shm" -> {
-                                // Skip SHM — live WAL/SHM are handled safely below and replaced DB starts clean
-                            }
-                            else -> Timber.tag("RESTORE").i("Skipping unexpected entry: ${entry.name}")
-                        }
-                        entry = tryOrNull { inputStream.nextEntry }
-                    }
-                }
-            } ?: run {
-                Timber.tag("RESTORE").e("Could not open backup input stream")
-                return@withContext RestoreResult.Failed
-            }
-
-            if (!foundDb && !foundSettings) {
-                Timber.tag("RESTORE").w("No expected entries found in archive")
-                return@withContext RestoreResult.Failed
-            }
+            val extractionSummary = extractAndValidateBackupZip(
+                zipInputSource = zipInputSource,
+                settingsOutputFile = tempSettingsFile,
+                databaseOutputFile = restoreDbFile,
+                limits = limits,
+            )
+            val foundDb = extractionSummary.foundDatabase
+            val foundSettings = extractionSummary.foundSettings
 
             // Parse and sanitize settings before touching MusicService, database, or live DataStore.
             val sanitizedImport = if (foundSettings) {
@@ -315,11 +439,15 @@ class BackupRestoreViewModel @Inject constructor(
                     )
                     return@withContext RestoreResult.IncompatibleDatabase
                 }
+                validateExtractedDatabase(restoreDbFile)
             }
 
             // Capture live preferences snapshot & stage DB before mutating live stores.
+            val prefsRecoveryFile = RestoreTransactionManager.prefsBackupFile(appContext)
             if (sanitizedImport != null) {
-                previousPreferences = appContext.dataStore.data.first()
+                val liveSnapshot = appContext.dataStore.data.first()
+                previousPreferences = liveSnapshot
+                BackupPreferencesSanitizer.writePreferencesSnapshotToFile(liveSnapshot, prefsRecoveryFile)
             }
 
             if (foundDb) {
@@ -349,7 +477,29 @@ class BackupRestoreViewModel @Inject constructor(
                 Timber.e(e, "Timeout waiting for MusicService to shutdown")
             }
 
+            val existingPersistentNames = listOf(
+                PERSISTENT_QUEUE_FILE,
+                PERSISTENT_AUTOMIX_FILE,
+                PERSISTENT_PLAYER_STATE_FILE,
+            ).filter { appContext.filesDir.resolve(it).exists() }
+
+            dbExistedBefore = currentDbFile?.exists() == true
+            val walExistedBefore = currentWalFile?.exists() == true
+            val shmExistedBefore = currentShmFile?.exists() == true
+
             mutationsStarted = true
+
+            activeJournal = RestoreJournalRecord(
+                stage = RestoreStage.STARTED,
+                dbPath = currentDbPath.takeIf { foundDb },
+                hadLiveDb = dbExistedBefore,
+                hadLiveWal = walExistedBefore,
+                hadLiveShm = shmExistedBefore,
+                prefsBackupPath = prefsRecoveryFile.takeIf { sanitizedImport != null }?.absolutePath,
+                persistentFileNames = existingPersistentNames,
+            )
+            RestoreTransactionManager.writeJournalAtomically(appContext, activeJournal)
+            hooks.afterJournalStage(RestoreStage.STARTED)
 
             if (foundDb) {
                 val liveDb = currentDbFile!!
@@ -362,10 +512,9 @@ class BackupRestoreViewModel @Inject constructor(
 
                 runCatching { database.checkpoint() }
                 database.close()
-                runCatching { database.openHelper.close() }
+                databaseClosedForRestore = true
                 hooks.onDatabaseClosed()
 
-                dbExistedBefore = liveDb.exists()
                 if (dbExistedBefore) {
                     moveFileOrThrow(liveDb, backupDb, "Failed to preserve current DB before restore")
                     dbBackedUp = true
@@ -379,15 +528,31 @@ class BackupRestoreViewModel @Inject constructor(
                     shmBackedUp = true
                 }
 
+                activeJournal = activeJournal.copy(
+                    stage = RestoreStage.DB_BACKED_UP,
+                    hadLiveWal = walExistedBefore || walBackedUp,
+                    hadLiveShm = shmExistedBefore || shmBackedUp,
+                )
+                RestoreTransactionManager.writeJournalAtomically(appContext, activeJournal)
+                hooks.afterJournalStage(RestoreStage.DB_BACKED_UP)
+
                 hooks.promoteDatabase(stagedDb, liveDb)
                 dbPromoted = true
 
                 if (!liveDb.exists() || InternalDatabase.readDatabaseVersion(liveDb.absolutePath) <= 0) {
                     error("Promoted database failed post-swap readability check")
                 }
+
+                activeJournal = activeJournal.copy(stage = RestoreStage.DB_PROMOTED)
+                RestoreTransactionManager.writeJournalAtomically(appContext, activeJournal)
+                hooks.afterJournalStage(RestoreStage.DB_PROMOTED)
             }
 
             if (sanitizedImport != null) {
+                activeJournal = activeJournal.copy(stage = RestoreStage.APPLYING_PREFS)
+                RestoreTransactionManager.writeJournalAtomically(appContext, activeJournal)
+                hooks.afterJournalStage(RestoreStage.APPLYING_PREFS)
+
                 preferencesAttempted = true
                 hooks.applyPreferences(
                     appContext.dataStore,
@@ -395,6 +560,11 @@ class BackupRestoreViewModel @Inject constructor(
                     clearAuthData,
                 )
                 preferencesApplied = true
+
+                activeJournal = activeJournal.copy(stage = RestoreStage.PREFS_APPLIED)
+                RestoreTransactionManager.writeJournalAtomically(appContext, activeJournal)
+                hooks.afterJournalStage(RestoreStage.PREFS_APPLIED)
+
                 if (sanitizedImport.skippedSensitiveKeyNames.isNotEmpty()) {
                     Timber.tag("RESTORE").i(
                         "Skipped ${sanitizedImport.skippedSensitiveKeyNames.size} credential keys during restore",
@@ -402,11 +572,7 @@ class BackupRestoreViewModel @Inject constructor(
                 }
             }
 
-            listOf(
-                PERSISTENT_QUEUE_FILE,
-                PERSISTENT_AUTOMIX_FILE,
-                PERSISTENT_PLAYER_STATE_FILE,
-            ).forEach { fileName ->
+            existingPersistentNames.forEach { fileName ->
                 val original = appContext.filesDir.resolve(fileName)
                 if (original.exists()) {
                     val backup = appContext.filesDir.resolve("$fileName.restore_backup")
@@ -415,16 +581,29 @@ class BackupRestoreViewModel @Inject constructor(
                 }
             }
 
+            activeJournal = activeJournal.copy(stage = RestoreStage.PERSISTENT_FILES_CLEANED)
+            RestoreTransactionManager.writeJournalAtomically(appContext, activeJournal)
+            hooks.afterJournalStage(RestoreStage.PERSISTENT_FILES_CLEANED)
+
             hooks.beforeCommit()
 
-            // Commit: all stores succeeded — discard rollback backups and staging files.
+            // Commit point: persist COMMITTING stage, then discard recovery backups and journal.
+            activeJournal = activeJournal.copy(stage = RestoreStage.COMMITTING)
+            RestoreTransactionManager.writeJournalAtomically(appContext, activeJournal)
+            hooks.afterJournalStage(RestoreStage.COMMITTING)
             committed = true
+
             backupDbFile?.delete()
             backupWalFile?.delete()
             backupShmFile?.delete()
             stagedDbFile?.delete()
             backedUpPersistentFiles.forEach { (_, backup) -> backup.delete() }
+            RestoreTransactionManager.deleteJournalAndPrefsBackup(appContext)
             stagingDir.deleteRecursively()
+
+            if (databaseClosedForRestore && !restartAppOnSuccess) {
+                database.reopen()
+            }
 
             if (restartAppOnSuccess) {
                 val intent = appContext.packageManager.getLaunchIntentForPackage(appContext.packageName)?.apply {
@@ -441,9 +620,8 @@ class BackupRestoreViewModel @Inject constructor(
             reportException(e)
             Timber.tag("RESTORE").e(e, "Restore failed unexpectedly")
 
+            var rollbackSucceeded = true
             if (mutationsStarted && !committed) {
-                var rollbackSucceeded = true
-
                 backedUpPersistentFiles.forEach { (original, backup) ->
                     if (backup.exists()) {
                         runCatching {
@@ -531,10 +709,16 @@ class BackupRestoreViewModel @Inject constructor(
                 }
 
                 if (rollbackSucceeded) {
+                    RestoreTransactionManager.deleteJournalAndPrefsBackup(appContext)
+                    if (databaseClosedForRestore) {
+                        database.reopen()
+                    }
                     Timber.tag("RESTORE").w("Restore failed; rolled back database and preferences cleanly")
                 } else {
                     Timber.tag("RESTORE").e("Restore failed and rollback encountered errors; recovery backups preserved")
                 }
+            } else if (!mutationsStarted) {
+                RestoreTransactionManager.deleteJournalAndPrefsBackup(appContext)
             }
 
             RestoreResult.Failed
@@ -558,102 +742,359 @@ class BackupRestoreViewModel @Inject constructor(
     }
 
     suspend fun previewBackup(context: Context, uri: Uri): BackupPreviewInfo =
+        previewBackup(context = context, uri = uri, limits = BackupArchiveLimits())
+
+    internal suspend fun previewBackup(
+        context: Context,
+        uri: Uri,
+        limits: BackupArchiveLimits = BackupArchiveLimits(),
+    ): BackupPreviewInfo =
         withContext(Dispatchers.IO) {
             val appContext = context.applicationContext
             val stagingDir = File(appContext.cacheDir, "sargam_preview_${UUID.randomUUID()}")
             stagingDir.mkdirs()
             val tempSettingsFile = File(stagingDir, SETTINGS_FILENAME)
+            val tempDbFile = File(stagingDir, InternalDatabase.DB_NAME)
 
             try {
-                var foundSettings = false
-                var foundDb = false
+                when (BackupArchiveCrypto.detectFormat(appContext, uri)) {
+                    BackupContainerFormat.ENCRYPTED -> {
+                        BackupPreviewInfo(
+                            isValidBackup = true,
+                            isEncrypted = true,
+                            isContentsValidated = false,
+                        )
+                    }
+                    BackupContainerFormat.LEGACY_ZIP -> {
+                        val rawStream =
+                            appContext.contentResolver.openInputStream(uri)
+                                ?: return@withContext BackupPreviewInfo(
+                                    isValidBackup = false,
+                                    isContentsValidated = false,
+                                )
 
-                appContext.contentResolver.openInputStream(uri)?.use { raw ->
-                    raw.zipInputStream().use { inputStream ->
-                        var entry = tryOrNull { inputStream.nextEntry }
-                        while (entry != null) {
-                            when (entry.name) {
-                                SETTINGS_FILENAME -> {
-                                    foundSettings = true
-                                    FileOutputStream(tempSettingsFile).use { out ->
-                                        inputStream.copyTo(out)
-                                    }
-                                }
-                                InternalDatabase.DB_NAME -> {
-                                    foundDb = true
-                                }
+                        val summary = extractAndValidateBackupZip(
+                            zipInputSource = rawStream,
+                            settingsOutputFile = tempSettingsFile,
+                            databaseOutputFile = tempDbFile,
+                            limits = limits,
+                        )
+
+                        if (summary.foundDatabase) {
+                            val backupDbVersion = InternalDatabase.readDatabaseVersion(tempDbFile.absolutePath)
+                            if (backupDbVersion <= 0) {
+                                Timber.tag("BACKUP_PREVIEW").w("Invalid database version during backup preview")
+                                return@withContext BackupPreviewInfo(
+                                    isValidBackup = false,
+                                    isContentsValidated = false,
+                                )
                             }
-                            entry = tryOrNull { inputStream.nextEntry }
+                            validateExtractedDatabase(tempDbFile)
                         }
+
+                        val importResult =
+                            if (summary.foundSettings && tempSettingsFile.exists()) {
+                                BackupPreferencesSanitizer.readAndSanitizeImportedPreferences(tempSettingsFile)
+                            } else {
+                                null
+                            }
+
+                        val isValidated = summary.foundSettings || summary.foundDatabase
+                        BackupPreviewInfo(
+                            isValidBackup = isValidated,
+                            isEncrypted = false,
+                            isContentsValidated = isValidated,
+                            hasSettings = summary.foundSettings,
+                            hasDatabase = summary.foundDatabase,
+                            hasSkippedCredentials = importResult?.skippedSensitiveKeyNames?.isNotEmpty() == true,
+                            skippedCredentialCount = importResult?.skippedSensitiveKeyNames?.size ?: 0,
+                        )
                     }
+                    BackupContainerFormat.UNKNOWN -> BackupPreviewInfo(
+                        isValidBackup = false,
+                        isContentsValidated = false,
+                    )
                 }
-
-                val importResult =
-                    if (foundSettings && tempSettingsFile.exists()) {
-                        BackupPreferencesSanitizer.readAndSanitizeImportedPreferences(tempSettingsFile)
-                    } else {
-                        null
-                    }
-
-                BackupPreviewInfo(
-                    isValidBackup = foundSettings || foundDb,
-                    hasSettings = foundSettings,
-                    hasDatabase = foundDb,
-                    hasSkippedCredentials = importResult?.skippedSensitiveKeyNames?.isNotEmpty() == true,
-                    skippedCredentialCount = importResult?.skippedSensitiveKeyNames?.size ?: 0,
-                )
             } catch (e: Exception) {
                 Timber.tag("BACKUP_PREVIEW").e(e, "Failed to preview backup")
-                BackupPreviewInfo()
+                BackupPreviewInfo(
+                    isValidBackup = false,
+                    isContentsValidated = false,
+                )
             } finally {
                 stagingDir.deleteRecursively()
             }
         }
 
-    fun previewCsvFile(context: Context, uri: Uri): CsvImportState {
-        val previewRows = mutableListOf<List<String>>()
-        val csvState: CsvImportState
-        runCatching {
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                val lines = stream.bufferedReader().readLines()
-                val rowsToPreview = lines.take(6).map { parseCsvLine(it) }
-                previewRows.addAll(rowsToPreview)
+    internal fun extractAndValidateBackupZip(
+        zipInputSource: InputStream,
+        settingsOutputFile: File,
+        databaseOutputFile: File,
+        limits: BackupArchiveLimits = BackupArchiveLimits(),
+    ): ExtractedBackupSummary {
+        var entryCount = 0
+        var totalUncompressedBytes = 0L
+        var foundSettings = false
+        var foundDatabase = false
+        val seenEntryNames = hashSetOf<String>()
 
-                val hasHeader = lines.isNotEmpty() && lines[0].contains(",")
-                csvState = CsvImportState(
-                    previewRows = previewRows,
-                    hasHeader = hasHeader,
-                )
-                return csvState
+        zipInputSource.use { raw ->
+            raw.buffered().zipInputStream().use { inputStream ->
+                while (true) {
+                    val entry = inputStream.nextEntry ?: break
+                    entryCount++
+                    if (entryCount > limits.maxEntries) {
+                        throw IllegalArgumentException(
+                            "Backup archive exceeds maximum entry count (${limits.maxEntries})",
+                        )
+                    }
+
+                    val entryName = entry.name
+                    if (entry.isDirectory || entryName.endsWith("/") || entryName.endsWith("\\")) {
+                        throw IllegalArgumentException(
+                            "Unsupported directory entry in backup archive: $entryName",
+                        )
+                    }
+                    if (entryName !in ALLOWED_BACKUP_ENTRY_NAMES) {
+                        throw IllegalArgumentException(
+                            "Unexpected entry in backup archive: $entryName",
+                        )
+                    }
+                    if (!seenEntryNames.add(entryName)) {
+                        throw IllegalArgumentException(
+                            "Duplicate entry in backup archive: $entryName",
+                        )
+                    }
+
+                    Timber.tag("RESTORE").i("Found zip entry: $entryName")
+                    val remainingTotalBudget = limits.maxTotalUncompressedBytes - totalUncompressedBytes
+                    val bytesCopied =
+                        when (entryName) {
+                            SETTINGS_FILENAME -> {
+                                foundSettings = true
+                                FileOutputStream(settingsOutputFile).use { out ->
+                                    copyStreamWithByteLimit(
+                                        input = inputStream,
+                                        output = out,
+                                        maxEntryBytes = limits.maxSettingsEntryBytes,
+                                        remainingTotalBytes = remainingTotalBudget,
+                                        entryName = entryName,
+                                    )
+                                }
+                            }
+                            InternalDatabase.DB_NAME -> {
+                                foundDatabase = true
+                                FileOutputStream(databaseOutputFile).use { out ->
+                                    copyStreamWithByteLimit(
+                                        input = inputStream,
+                                        output = out,
+                                        maxEntryBytes = limits.maxDatabaseEntryBytes,
+                                        remainingTotalBytes = remainingTotalBudget,
+                                        entryName = entryName,
+                                    )
+                                }
+                            }
+                            "${InternalDatabase.DB_NAME}-wal",
+                            "${InternalDatabase.DB_NAME}-shm",
+                            -> {
+                                // Drain optional WAL/SHM entries through bounded stream so oversize or corrupt streams fail validation.
+                                copyStreamWithByteLimit(
+                                    input = inputStream,
+                                    output = NullOutputStream,
+                                    maxEntryBytes = limits.maxWalOrShmEntryBytes,
+                                    remainingTotalBytes = remainingTotalBudget,
+                                    entryName = entryName,
+                                )
+                            }
+                            else -> error("Unexpected non-allowlisted entry: $entryName")
+                        }
+                    totalUncompressedBytes += bytesCopied
+                    inputStream.closeEntry()
+                }
             }
-        }.onFailure {
-            reportException(it)
-            Toast.makeText(context, "Failed to preview CSV file", Toast.LENGTH_SHORT).show()
         }
-        return CsvImportState()
+
+        if (!foundSettings && !foundDatabase) {
+            throw IllegalArgumentException("No expected entries found in backup archive")
+        }
+
+        return ExtractedBackupSummary(
+            foundSettings = foundSettings,
+            foundDatabase = foundDatabase,
+            entryCount = entryCount,
+            totalUncompressedBytes = totalUncompressedBytes,
+        )
     }
 
-    suspend fun importPlaylistFromCsv(
+    private fun copyStreamWithByteLimit(
+        input: InputStream,
+        output: OutputStream,
+        maxEntryBytes: Long,
+        remainingTotalBytes: Long,
+        entryName: String,
+    ): Long {
+        val buffer = ByteArray(ZIP_COPY_BUFFER_BYTES)
+        var entryBytes = 0L
+        while (true) {
+            val read = input.read(buffer)
+            if (read == -1) break
+            entryBytes += read
+            if (entryBytes > maxEntryBytes) {
+                throw IllegalArgumentException(
+                    "Backup entry '$entryName' exceeds maximum decompressed size ($maxEntryBytes bytes)",
+                )
+            }
+            if (entryBytes > remainingTotalBytes) {
+                throw IllegalArgumentException(
+                    "Backup archive exceeds maximum total decompressed size",
+                )
+            }
+            output.write(buffer, 0, read)
+        }
+        return entryBytes
+    }
+
+    private fun validateExtractedDatabase(dbFile: File) {
+        val header = ByteArray(100)
+        FileInputStream(dbFile).use { input ->
+            var offset = 0
+            while (offset < header.size) {
+                val read = input.read(header, offset, header.size - offset)
+                if (read == -1) break
+                offset += read
+            }
+            check(offset == header.size) { "Truncated SQLite database header" }
+        }
+
+        val rawPageSize = ((header[16].toInt() and 0xFF) shl 8) or (header[17].toInt() and 0xFF)
+        val pageSize = if (rawPageSize == 1) 65_536 else rawPageSize
+        check(pageSize in 512..65_536 && (pageSize and (pageSize - 1)) == 0) {
+            "Invalid SQLite page size: $pageSize"
+        }
+        check(dbFile.length() >= pageSize.toLong()) {
+            "Truncated SQLite database file (size=${dbFile.length()}, pageSize=$pageSize)"
+        }
+
+        // Legacy backups may leave WAL header markers without companion -wal/-shm files;
+        // verify DELETE/journal-mode databases directly via sqlite_master query.
+        val isWalHeader = header[18].toInt() == 2 || header[19].toInt() == 2
+        if (!isWalHeader) {
+            android.database.sqlite.SQLiteDatabase.openDatabase(
+                dbFile.absolutePath,
+                null,
+                android.database.sqlite.SQLiteDatabase.OPEN_READONLY or
+                    android.database.sqlite.SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+            ).use { sqliteDb ->
+                sqliteDb.rawQuery("SELECT count(*) FROM sqlite_master", null).use { cursor ->
+                    check(cursor.moveToFirst()) { "Unreadable backup database schema" }
+                }
+            }
+        }
+    }
+
+    internal suspend fun previewCsvFileDetailed(
+        context: Context,
+        uri: Uri,
+    ): CsvPreviewOutcome =
+        withContext(Dispatchers.IO) {
+            previewCsvFileFromStream { context.contentResolver.openInputStream(uri) }
+        }
+
+    internal fun previewCsvFileFromStream(
+        openStream: () -> InputStream?,
+    ): CsvPreviewOutcome =
+        try {
+            val stream =
+                openStream()
+                    ?: return CsvPreviewOutcome(errorMessage = "Unable to open CSV file.")
+            stream.use { input ->
+                val lines =
+                    input.bufferedReader().useLines { sequence ->
+                        sequence.take(6).toList()
+                    }
+                val previewRows = lines.map { parseCsvLine(it) }
+                val hasHeader = lines.isNotEmpty() && lines[0].contains(",")
+                CsvPreviewOutcome(
+                    state =
+                        CsvImportState(
+                            previewRows = previewRows,
+                            hasHeader = hasHeader,
+                        ),
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            reportException(e)
+            CsvPreviewOutcome(errorMessage = "Failed to preview CSV file")
+        }
+
+    fun previewCsvFile(context: Context, uri: Uri): CsvImportState {
+        val outcome = previewCsvFileFromStream { context.contentResolver.openInputStream(uri) }
+        if (outcome.errorMessage != null) {
+            Toast.makeText(context, outcome.errorMessage, Toast.LENGTH_SHORT).show()
+        }
+        return outcome.state
+    }
+
+    internal suspend fun importPlaylistFromCsvDetailed(
         context: Context,
         uri: Uri,
         columnMapping: CsvImportState,
         onProgress: (Int) -> Unit = {},
         onLogUpdate: (List<ConvertedSongLog>) -> Unit = {},
-    ): ArrayList<Song> = withContext(Dispatchers.IO) {
-        val songs = arrayListOf<Song>()
-        val recentLogs = mutableListOf<ConvertedSongLog>()
+    ): CsvImportOutcome =
+        importPlaylistFromCsvFromStream(
+            openStream = { context.contentResolver.openInputStream(uri) },
+            columnMapping = columnMapping,
+            onProgress = onProgress,
+            onLogUpdate = onLogUpdate,
+        )
 
-        runCatching {
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                val lines = stream.bufferedReader().readLines()
-                val startIndex = if (columnMapping.hasHeader) 1 else 0
-                val totalLines = lines.size - startIndex
+    internal suspend fun importPlaylistFromCsvFromStream(
+        openStream: () -> InputStream?,
+        columnMapping: CsvImportState,
+        onProgress: (Int) -> Unit = {},
+        onLogUpdate: (List<ConvertedSongLog>) -> Unit = {},
+    ): CsvImportOutcome =
+        withContext(Dispatchers.IO) {
+            val songs = arrayListOf<Song>()
+            val recentLogs = mutableListOf<ConvertedSongLog>()
 
-                lines.drop(startIndex).forEachIndexed { index, line ->
-                    val parts = parseCsvLine(line)
+            if (columnMapping.artistColumnIndex < 0 || columnMapping.titleColumnIndex < 0) {
+                return@withContext CsvImportOutcome(
+                    songs = songs,
+                    errorMessage = "Invalid CSV column mapping.",
+                )
+            }
 
-                    if (parts.isNotEmpty()) {
-                        if (columnMapping.artistColumnIndex < parts.size && columnMapping.titleColumnIndex < parts.size) {
+            try {
+                val stream =
+                    openStream()
+                        ?: return@withContext CsvImportOutcome(
+                            songs = songs,
+                            errorMessage = "Unable to open CSV file.",
+                        )
+
+                stream.use { input ->
+                    val lines = input.bufferedReader().readLines()
+                    val startIndex = if (columnMapping.hasHeader) 1 else 0
+                    val dataLines = if (lines.size > startIndex) lines.drop(startIndex) else emptyList()
+                    val totalLines = dataLines.size
+
+                    if (totalLines <= 0) {
+                        onProgress(100)
+                        return@withContext CsvImportOutcome(songs = songs)
+                    }
+
+                    dataLines.forEachIndexed { index, line ->
+                        currentCoroutineContext().ensureActive()
+                        val parts = parseCsvLine(line)
+
+                        if (parts.isNotEmpty() &&
+                            columnMapping.artistColumnIndex in parts.indices &&
+                            columnMapping.titleColumnIndex in parts.indices
+                        ) {
                             val title = parts[columnMapping.titleColumnIndex].trim()
                             val artistStr = parts[columnMapping.artistColumnIndex].trim()
 
@@ -662,38 +1103,59 @@ class BackupRestoreViewModel @Inject constructor(
                                     .filter { it.isNotEmpty() }
                                     .map { ArtistEntity(id = "", name = it) }
 
-                                val mockSong = Song(
-                                    song = SongEntity(
-                                        id = "",
-                                        title = title,
-                                    ),
-                                    artists = artists,
-                                )
-                                songs.add(mockSong)
+                                if (artists.isNotEmpty()) {
+                                    val mockSong = Song(
+                                        song = SongEntity(
+                                            id = "",
+                                            title = title,
+                                        ),
+                                        artists = artists,
+                                    )
+                                    songs.add(mockSong)
 
-                                val logEntry = ConvertedSongLog(
-                                    title = title,
-                                    artists = artists.joinToString(", ") { it.name },
-                                )
-                                recentLogs.add(0, logEntry)
-                                if (recentLogs.size > 3) {
-                                    recentLogs.removeAt(recentLogs.size - 1)
+                                    val logEntry = ConvertedSongLog(
+                                        title = title,
+                                        artists = artists.joinToString(", ") { it.name },
+                                    )
+                                    recentLogs.add(0, logEntry)
+                                    if (recentLogs.size > 3) {
+                                        recentLogs.removeAt(recentLogs.size - 1)
+                                    }
+                                    onLogUpdate(recentLogs.toList())
                                 }
-                                onLogUpdate(recentLogs.toList())
                             }
                         }
-                    }
 
-                    val progress = ((index + 1) * 100) / totalLines
-                    onProgress(progress)
+                        val progress = (((index + 1) * 100) / totalLines).coerceIn(0, 100)
+                        onProgress(progress)
+                    }
                 }
+                CsvImportOutcome(songs = songs)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                reportException(e)
+                CsvImportOutcome(
+                    songs = songs,
+                    errorMessage = e.localizedMessage?.takeIf { it.isNotBlank() } ?: "Failed to import CSV file.",
+                )
             }
-        }.onFailure {
-            reportException(it)
         }
 
-        songs
-    }
+    suspend fun importPlaylistFromCsv(
+        context: Context,
+        uri: Uri,
+        columnMapping: CsvImportState,
+        onProgress: (Int) -> Unit = {},
+        onLogUpdate: (List<ConvertedSongLog>) -> Unit = {},
+    ): ArrayList<Song> =
+        importPlaylistFromCsvDetailed(
+            context = context,
+            uri = uri,
+            columnMapping = columnMapping,
+            onProgress = onProgress,
+            onLogUpdate = onLogUpdate,
+        ).songs
 
     suspend fun importPlaylistFromCsv(context: Context, uri: Uri): ArrayList<Song> {
         return importPlaylistFromCsv(context, uri, CsvImportState())
@@ -760,5 +1222,19 @@ class BackupRestoreViewModel @Inject constructor(
 
     companion object {
         const val SETTINGS_FILENAME = "settings.preferences_pb"
+        private const val ZIP_COPY_BUFFER_BYTES = 64 * 1024
+
+        private val ALLOWED_BACKUP_ENTRY_NAMES = setOf(
+            SETTINGS_FILENAME,
+            InternalDatabase.DB_NAME,
+            "${InternalDatabase.DB_NAME}-wal",
+            "${InternalDatabase.DB_NAME}-shm",
+        )
+    }
+
+    private object NullOutputStream : OutputStream() {
+        override fun write(b: Int) = Unit
+
+        override fun write(b: ByteArray, off: Int, len: Int) = Unit
     }
 }

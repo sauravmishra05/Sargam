@@ -62,6 +62,7 @@ import com.metrolist.music.ui.screens.settings.PrivacySettings
 import com.metrolist.music.ui.screens.settings.RomanizationSettings
 import com.metrolist.music.ui.screens.settings.SettingsScreen
 import com.metrolist.music.ui.screens.settings.StorageSettings
+import com.metrolist.music.ui.screens.settings.StreamSourcesSettings
 import com.metrolist.music.ui.screens.settings.ThemeScreen
 import com.metrolist.music.ui.screens.settings.UpdaterScreen
 import com.metrolist.music.ui.screens.settings.integrations.DiscordSettings
@@ -91,7 +92,6 @@ internal object SargamNavTransitions {
             "personal_ai_dj",
             "eq_wizard",
             "login",
-            "phone_login",
         )
 
     fun isModalRoute(route: String?): Boolean {
@@ -326,9 +326,28 @@ fun NavGraphBuilder.navigationBuilder(
     }
 
     composable(
-        route = "listen_together_from_topbar",
-    ) {
-        ListenTogetherScreen(navController, showTopBar = true)
+        route = "listen_together_from_topbar?inviteCode={inviteCode}&invalidInvite={invalidInvite}",
+        arguments =
+            listOf(
+                navArgument("inviteCode") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
+                navArgument("invalidInvite") {
+                    type = NavType.BoolType
+                    defaultValue = false
+                },
+            ),
+    ) { backStackEntry ->
+        val inviteCode = backStackEntry.arguments?.getString("inviteCode")
+        val invalidInvite = backStackEntry.arguments?.getBoolean("invalidInvite") ?: false
+        ListenTogetherScreen(
+            navController = navController,
+            showTopBar = true,
+            initialInviteCode = inviteCode,
+            invalidInviteLink = invalidInvite,
+        )
     }
 
     composable("history") {
@@ -349,6 +368,10 @@ fun NavGraphBuilder.navigationBuilder(
 
     composable("new_release") {
         NewReleaseScreen(navController)
+    }
+
+    composable("explore") {
+        ExploreScreen(navController)
     }
 
     composable("charts_screen") {
@@ -622,6 +645,10 @@ fun NavGraphBuilder.navigationBuilder(
         PlayerSettings(navController)
     }
 
+    composable("settings/stream_sources") {
+        StreamSourcesSettings(navController)
+    }
+
     composable("settings/storage") {
         StorageSettings(navController)
     }
@@ -699,15 +726,19 @@ fun NavGraphBuilder.navigationBuilder(
         PersonalAiDjScreen(navController)
     }
 
-    composable("phone_login") {
-        val phoneAuthRepository = remember { com.metrolist.music.auth.PhoneAuthRepository() }
-        com.metrolist.music.ui.screens.auth.PhoneLoginScreen(
-            navController = navController,
-            phoneAuthRepository = phoneAuthRepository
-        )
-    }
-
     composable("car_drive_mode") {
         CarDriveModeScreen(navController)
+    }
+}
+
+fun youtubeBrowseRoute(
+    browseId: String,
+    params: String? = null,
+): String {
+    val cleanParams = params?.takeIf { it.isNotBlank() && it != "null" }
+    return if (cleanParams != null) {
+        "youtube_browse/$browseId?params=$cleanParams"
+    } else {
+        "youtube_browse/$browseId"
     }
 }

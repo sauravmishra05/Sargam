@@ -44,7 +44,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import com.metrolist.music.ui.component.SargamTopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -125,7 +125,7 @@ fun DiscordSettings(
     val playbackState by playerConnection.playbackState.collectAsStateWithLifecycle()
 
     var position by rememberSaveable(playbackState) {
-        mutableLongStateOf(playerConnection.player.currentPosition)
+        mutableLongStateOf(resolveSafePlaybackPositionMs(playerConnection.getPlayerOrNull()?.currentPosition))
     }
 
     val coroutineScope = rememberCoroutineScope()
@@ -188,6 +188,8 @@ fun DiscordSettings(
             "discord_error_no_browser" -> R.string.discord_error_no_browser
             "discord_error_token_refresh_failed" -> R.string.discord_error_token_refresh_failed
             "discord_error_invalid_scope" -> R.string.discord_error_invalid_scope
+            "discord_error_network" -> R.string.discord_error_network
+            "discord_error_not_configured" -> R.string.discord_error_not_configured
             else -> R.string.discord_error_banner_title
         }
         stringResource(resId)
@@ -211,7 +213,7 @@ fun DiscordSettings(
         if (playbackState == STATE_READY) {
             while (isActive) {
                 delay(100)
-                position = playerConnection.player.currentPosition
+                position = resolveSafePlaybackPositionMs(playerConnection.getPlayerOrNull()?.currentPosition)
             }
         }
     }
@@ -877,19 +879,10 @@ fun DiscordSettings(
         )
     }
 
-    TopAppBar(
-        title = { Text(stringResource(R.string.discord_integration)) },
-        navigationIcon = {
-            IconButton(
-                onClick = navController::navigateUp,
-                onLongClick = navController::backToMain,
-            ) {
-                Icon(
-                    painterResource(R.drawable.arrow_back),
-                    contentDescription = null,
-                )
-            }
-        },
+    SargamTopAppBar(
+        title = stringResource(R.string.discord_integration),
+        onNavigateUp = navController::navigateUp,
+        onNavigateUpLongClick = navController::backToMain,
     )
 }
 
@@ -1187,3 +1180,6 @@ private fun findActivity(context: android.content.Context): Activity? {
     }
     return null
 }
+
+internal fun resolveSafePlaybackPositionMs(positionMs: Long?): Long =
+    positionMs?.takeIf { it >= 0L } ?: 0L

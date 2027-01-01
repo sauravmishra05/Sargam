@@ -16,7 +16,7 @@ import java.io.PrintWriter
 import java.io.StringWriter
 import kotlin.system.exitProcess
 
-class CrashHandler private constructor(
+class CrashHandler internal constructor(
     private val applicationContext: Context
 ) : Thread.UncaughtExceptionHandler {
 
@@ -26,7 +26,7 @@ class CrashHandler private constructor(
     override fun uncaughtException(thread: Thread, throwable: Throwable) {
         try {
             val crashLog = buildCrashLog(throwable)
-            Timber.tag("CrashHandler").e(throwable, "App crashed on thread: ${thread.name}")
+            Timber.tag("CrashHandler").e("App crashed on thread: %s (%s)", thread.name, throwable::class.java.simpleName)
 
             // Persist crash log to file
             try {
@@ -53,10 +53,12 @@ class CrashHandler private constructor(
         }
     }
 
-    private fun buildCrashLog(throwable: Throwable): String {
-        val stackTrace = StringWriter().apply {
-            throwable.printStackTrace(PrintWriter(this))
-        }.toString()
+    internal fun buildCrashLog(throwable: Throwable): String {
+        val stackTrace = LogSanitizer.redact(
+            StringWriter().apply {
+                throwable.printStackTrace(PrintWriter(this))
+            }.toString(),
+        )
 
         return buildString {
             appendLine("Sargam Crash Report")

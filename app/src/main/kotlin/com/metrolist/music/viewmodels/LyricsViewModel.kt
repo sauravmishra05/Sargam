@@ -12,8 +12,13 @@ import com.metrolist.music.lyrics.LyricsEntry
 import com.metrolist.music.lyrics.LyricsUtils
 import com.metrolist.music.ui.component.LyricsListItem
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,12 +26,27 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @HiltViewModel
-class LyricsViewModel @Inject constructor() : ViewModel() {
+class LyricsViewModel internal constructor(
+    private val computeDispatcher: CoroutineDispatcher,
+    private val romanizeLine: suspend (
+        text: String,
+        line: String,
+        enabledLanguages: List<String>,
+        romanizeCyrillicByLine: Boolean,
+    ) -> String?,
+) : ViewModel() {
+    @Inject
+    constructor() : this(
+        computeDispatcher = Dispatchers.Default,
+        romanizeLine = LyricsUtils::romanize,
+    )
+
     companion object {
         private val timestampRegex = Regex("\\[\\d{1,2}:\\d{2}")
     }
 
-    private var processJob: kotlinx.coroutines.Job? = null
+    private var processJob: Job? = null
+    private val processRequestId = AtomicLong(0L)
 
     private val _lines = MutableStateFlow<List<LyricsEntry>>(emptyList())
     val lines: StateFlow<List<LyricsEntry>> = _lines.asStateFlow()
@@ -40,15 +60,17 @@ class LyricsViewModel @Inject constructor() : ViewModel() {
         romanizeCyrillicByLine: Boolean,
         showIntervalIndicator: Boolean
     ) {
+        val requestId = processRequestId.incrementAndGet()
         processJob?.cancel()
         processJob = viewModelScope.launch {
-            val processedLines = withContext(Dispatchers.Default) {
+            val processedLines = withContext(computeDispatcher) {
+                currentCoroutineContext().ensureActive()
                 if (lyrics == null || lyrics == LYRICS_NOT_FOUND) {
                     emptyList()
                 } else {
                     val isLrc = timestampRegex.containsMatchIn(lyrics)
                     val parsedLines = if (isLrc) LyricsUtils.parseLyrics(lyrics) else emptyList()
-                    
+
                     if (parsedLines.isNotEmpty()) {
                         listOf(LyricsEntry.HEAD_LYRICS_ENTRY) + parsedLines
                     } else {
@@ -62,21 +84,31 @@ class LyricsViewModel @Inject constructor() : ViewModel() {
                     }
                 }
             }
-            
+
+            currentCoroutineContext().ensureActive()
+            if (processRequestId.get() != requestId) return@launch
+
             _lines.value = processedLines
             updateMergedList(processedLines, showIntervalIndicator)
 
             // Romanize in the background after the UI has been updated
             if (lyrics != null && lyrics != LYRICS_NOT_FOUND && enabledLanguages.isNotEmpty()) {
-                launch(Dispatchers.Default) {
+                launch(computeDispatcher) {
                     processedLines.forEach { entry ->
-                        if (entry == LyricsEntry.HEAD_LYRICS_ENTRY) return@forEach
-                        entry.romanizedTextFlow.value = LyricsUtils.romanize(
-                            text = lyrics,
-                            line = entry.text,
-                            enabledLanguages = enabledLanguages,
-                            romanizeCyrillicByLine = romanizeCyrillicByLine
+                        currentCoroutineContext().ensureActive()
+                        if (processRequestId.get() != requestId) return@launch
+                        if (entry === LyricsEntry.HEAD_LYRICS_ENTRY) return@forEach
+
+                        val romanized = romanizeLine(
+                            lyrics,
+                            entry.text,
+                            enabledLanguages,
+                            romanizeCyrillicByLine,
                         )
+
+                        currentCoroutineContext().ensureActive()
+                        if (processRequestId.get() != requestId) return@launch
+                        entry.romanizedTextFlow.value = romanized
                     }
                 }
             }

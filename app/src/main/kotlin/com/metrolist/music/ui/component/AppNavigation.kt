@@ -33,7 +33,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -192,28 +192,45 @@ fun AppNavigationBar(
                 elevation = 8.dp,
                 isDark = isDark,
             )
-            .drawWithContent {
-                drawContent()
-                val rimVisibility = rimVisibilityState.value
-                if (rimVisibility > 0.01f && size.width > 0f) {
-                    val centerX = size.width * ((animatedIndexState.value + 0.5f) / tabCount)
-                    val radius = (size.width / tabCount).coerceAtLeast(size.height) * 0.95f
-                    val cornerRadiusPx = 28.dp.toPx()
-                    val strokeWidthPx = 1.25.dp.toPx()
-                    val glowAlpha = (if (pureBlack) 0.28f else if (isDark) 0.42f else 0.34f) * rimVisibility
+            .drawWithCache {
+                val cornerRadiusPx = 28.dp.toPx()
+                val stroke = Stroke(width = 1.25.dp.toPx())
+                val cornerRadius = CornerRadius(cornerRadiusPx, cornerRadiusPx)
+                val baseGlowAlpha = if (pureBlack) 0.28f else if (isDark) 0.42f else 0.34f
+                val radius = (size.width / tabCount).coerceAtLeast(size.height) * 0.95f
+                var cachedCenterX = Float.NaN
+                var cachedAlpha = Float.NaN
+                var cachedBrush: Brush? = null
 
-                    drawRoundRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                rimAccentColor.copy(alpha = glowAlpha),
-                                Color.Transparent,
-                            ),
-                            center = Offset(centerX, 0f),
-                            radius = radius,
-                        ),
-                        cornerRadius = CornerRadius(cornerRadiusPx, cornerRadiusPx),
-                        style = Stroke(width = strokeWidthPx),
-                    )
+                onDrawWithContent {
+                    drawContent()
+                    val rimVisibility = rimVisibilityState.value
+                    if (rimVisibility > 0.01f && size.width > 0f) {
+                        val centerX = size.width * ((animatedIndexState.value + 0.5f) / tabCount)
+                        val glowAlpha = baseGlowAlpha * rimVisibility
+                        val brush = if (cachedBrush != null && centerX == cachedCenterX && glowAlpha == cachedAlpha) {
+                            cachedBrush!!
+                        } else {
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    rimAccentColor.copy(alpha = glowAlpha),
+                                    Color.Transparent,
+                                ),
+                                center = Offset(centerX, 0f),
+                                radius = radius,
+                            ).also {
+                                cachedCenterX = centerX
+                                cachedAlpha = glowAlpha
+                                cachedBrush = it
+                            }
+                        }
+
+                        drawRoundRect(
+                            brush = brush,
+                            cornerRadius = cornerRadius,
+                            style = stroke,
+                        )
+                    }
                 }
             },
         containerColor = containerColor,

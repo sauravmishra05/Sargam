@@ -6,15 +6,18 @@
 package com.metrolist.music.ui.screens
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,19 +32,21 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -54,8 +59,9 @@ import com.metrolist.music.constants.GridItemsSizeKey
 import com.metrolist.music.constants.GridThumbnailHeight
 import com.metrolist.music.db.entities.PodcastEntity
 import com.metrolist.music.ui.component.ChipsRow
-import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.component.LocalMenuState
+import com.metrolist.music.ui.component.SargamEmptyState
+import com.metrolist.music.ui.component.SargamTopAppBar
 import com.metrolist.music.ui.component.YouTubeGridItem
 import com.metrolist.music.ui.component.shimmer.GridItemPlaceHolder
 import com.metrolist.music.ui.component.shimmer.ListItemPlaceHolder
@@ -63,6 +69,9 @@ import com.metrolist.music.ui.component.shimmer.ShimmerHost
 import com.metrolist.music.ui.menu.YouTubeAlbumMenu
 import com.metrolist.music.ui.menu.YouTubeArtistMenu
 import com.metrolist.music.ui.menu.YouTubePlaylistMenu
+import com.metrolist.music.ui.theme.SargamEmeraldAccent
+import com.metrolist.music.ui.theme.liquidGlassCard
+import com.metrolist.music.ui.theme.pressScaleEffect
 import com.metrolist.music.ui.utils.backToMain
 import com.metrolist.music.utils.rememberEnumPreference
 import com.metrolist.music.viewmodels.AccountContentType
@@ -142,6 +151,13 @@ fun AccountScreen(
                             GridItemPlaceHolder(fillMaxWidth = true)
                         }
                     }
+                } else if (playlists?.isEmpty() == true) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        SargamEmptyState(
+                            icon = R.drawable.playlist_play,
+                            title = stringResource(R.string.no_results_found),
+                        )
+                    }
                 }
             }
 
@@ -178,6 +194,13 @@ fun AccountScreen(
                             GridItemPlaceHolder(fillMaxWidth = true)
                         }
                     }
+                } else if (albums?.isEmpty() == true) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        SargamEmptyState(
+                            icon = R.drawable.album,
+                            title = stringResource(R.string.no_results_found),
+                        )
+                    }
                 }
             }
 
@@ -213,6 +236,13 @@ fun AccountScreen(
                         ShimmerHost {
                             GridItemPlaceHolder(fillMaxWidth = true)
                         }
+                    }
+                } else if (artists?.isEmpty() == true) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        SargamEmptyState(
+                            icon = R.drawable.artist,
+                            title = stringResource(R.string.no_results_found),
+                        )
                     }
                 }
             }
@@ -254,14 +284,15 @@ fun AccountScreen(
                         key = "podcasts_header",
                         span = { GridItemSpan(maxLineSpan) },
                     ) {
+                        val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
                         Text(
                             text = stringResource(R.string.filter_podcasts),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.secondary,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (isDark) SargamEmeraldAccent else MaterialTheme.colorScheme.primary,
                             modifier =
                                 Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    .padding(horizontal = 20.dp, vertical = 10.dp),
                         )
                     }
                     itemsIndexed(
@@ -284,14 +315,15 @@ fun AccountScreen(
                         key = "channels_header",
                         span = { GridItemSpan(maxLineSpan) },
                     ) {
+                        val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
                         Text(
                             text = stringResource(R.string.filter_channels),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.secondary,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (isDark) SargamEmeraldAccent else MaterialTheme.colorScheme.primary,
                             modifier =
                                 Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    .padding(horizontal = 20.dp, vertical = 10.dp),
                         )
                     }
                     itemsIndexed(
@@ -318,19 +350,10 @@ fun AccountScreen(
         }
     }
 
-    TopAppBar(
-        title = { Text(stringResource(R.string.account)) },
-        navigationIcon = {
-            IconButton(
-                onClick = navController::navigateUp,
-                onLongClick = navController::backToMain,
-            ) {
-                Icon(
-                    painterResource(R.drawable.arrow_back),
-                    contentDescription = null,
-                )
-            }
-        },
+    SargamTopAppBar(
+        title = stringResource(R.string.account),
+        onNavigateUp = navController::navigateUp,
+        onNavigateUpLongClick = navController::backToMain,
     )
 }
 
@@ -342,20 +365,39 @@ private fun SePlaylistAccountItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val interactionSource = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(18.dp)
+
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier =
             modifier
                 .fillMaxWidth()
-                .clickable(onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .heightIn(min = 68.dp)
+                .pressScaleEffect(
+                    targetScale = 0.985f,
+                    interactionSource = interactionSource,
+                )
+                .liquidGlassCard(
+                    shape = shape,
+                    elevation = 0.dp,
+                    isDark = isDark,
+                )
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
+                    onClick = onClick,
+                )
+                .padding(horizontal = 14.dp, vertical = 10.dp),
     ) {
         Box(
             modifier =
                 Modifier
-                    .size(56.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer),
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)),
             contentAlignment = Alignment.Center,
         ) {
             if (thumbnailUrl != null) {
@@ -365,25 +407,25 @@ private fun SePlaylistAccountItem(
                     contentScale = ContentScale.Crop,
                     modifier =
                         Modifier
-                            .size(56.dp)
-                            .clip(RoundedCornerShape(8.dp)),
+                            .size(52.dp)
+                            .clip(RoundedCornerShape(12.dp)),
                 )
             } else {
                 Icon(
                     painter = painterResource(R.drawable.queue_music),
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(26.dp),
                 )
             }
         }
 
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(14.dp))
 
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -399,6 +441,7 @@ private fun SePlaylistAccountItem(
         Icon(
             painter = painterResource(R.drawable.navigate_next),
             contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -411,20 +454,39 @@ private fun PodcastAccountItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val interactionSource = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(18.dp)
+
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier =
             modifier
                 .fillMaxWidth()
-                .clickable(onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .heightIn(min = 68.dp)
+                .pressScaleEffect(
+                    targetScale = 0.985f,
+                    interactionSource = interactionSource,
+                )
+                .liquidGlassCard(
+                    shape = shape,
+                    elevation = 0.dp,
+                    isDark = isDark,
+                )
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
+                    onClick = onClick,
+                )
+                .padding(horizontal = 14.dp, vertical = 10.dp),
     ) {
         Box(
             modifier =
                 Modifier
-                    .size(56.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer),
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)),
             contentAlignment = Alignment.Center,
         ) {
             if (thumbnailUrl != null) {
@@ -434,23 +496,23 @@ private fun PodcastAccountItem(
                     contentScale = ContentScale.Crop,
                     modifier =
                         Modifier
-                            .size(56.dp)
-                            .clip(RoundedCornerShape(8.dp)),
+                            .size(52.dp)
+                            .clip(RoundedCornerShape(12.dp)),
                 )
             } else {
                 Icon(
                     painter = painterResource(R.drawable.queue_music),
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(26.dp),
                 )
             }
         }
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -464,6 +526,11 @@ private fun PodcastAccountItem(
                 )
             }
         }
+        Icon(
+            painter = painterResource(R.drawable.navigate_next),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -474,13 +541,32 @@ private fun PodcastChannelAccountItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val interactionSource = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(18.dp)
+
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier =
             modifier
                 .fillMaxWidth()
-                .clickable(onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .heightIn(min = 68.dp)
+                .pressScaleEffect(
+                    targetScale = 0.985f,
+                    interactionSource = interactionSource,
+                )
+                .liquidGlassCard(
+                    shape = shape,
+                    elevation = 0.dp,
+                    isDark = isDark,
+                )
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
+                    onClick = onClick,
+                )
+                .padding(horizontal = 14.dp, vertical = 10.dp),
     ) {
         AsyncImage(
             model = thumbnailUrl,
@@ -488,16 +574,21 @@ private fun PodcastChannelAccountItem(
             contentScale = ContentScale.Crop,
             modifier =
                 Modifier
-                    .size(56.dp)
+                    .size(52.dp)
                     .clip(CircleShape),
         )
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(14.dp))
         Text(
             text = name,
-            style = MaterialTheme.typography.bodyLarge,
+            style = MaterialTheme.typography.titleMedium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
+        )
+        Icon(
+            painter = painterResource(R.drawable.navigate_next),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }

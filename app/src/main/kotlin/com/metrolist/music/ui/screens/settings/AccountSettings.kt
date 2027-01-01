@@ -5,24 +5,22 @@
 
 package com.metrolist.music.ui.screens.settings
 
-import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
@@ -36,6 +34,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import android.text.format.DateUtils
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import com.metrolist.music.utils.reportException
@@ -56,10 +55,12 @@ import com.metrolist.music.BuildConfig
 import com.metrolist.music.R
 import com.metrolist.music.constants.InnerTubeCookieKey
 import com.metrolist.music.constants.YtmSyncKey
+import com.metrolist.music.sync.CloudSyncStatus
 import com.metrolist.music.ui.component.DefaultDialog
 import com.metrolist.music.ui.component.Material3SettingsGroup
 import com.metrolist.music.ui.component.Material3SettingsItem
-import com.metrolist.music.ui.component.PreferenceEntry
+import com.metrolist.music.ui.component.SargamTopBarIconButton
+import com.metrolist.music.ui.theme.pressScaleEffect
 import com.metrolist.music.utils.Updater
 import com.metrolist.music.utils.rememberPreference
 import com.metrolist.music.viewmodels.AccountSettingsViewModel
@@ -90,24 +91,26 @@ fun AccountSettings(
 
     Column(
         modifier = Modifier
-            .background(MaterialTheme.colorScheme.surfaceContainer)
             .padding(16.dp)
             .verticalScroll(rememberScrollState())
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 8.dp, end = 8.dp),
+                .padding(start = 8.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = stringResource(id = R.string.app_name),
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                 modifier = Modifier.padding(start = 4.dp)
             )
             Spacer(modifier = Modifier.weight(1f))
-            IconButton(onClick = onClose) {
-                Icon(painterResource(R.drawable.close), contentDescription = null)
+            SargamTopBarIconButton(onClick = onClose) {
+                Icon(
+                    painter = painterResource(R.drawable.close),
+                    contentDescription = stringResource(R.string.close),
+                )
             }
         }
 
@@ -186,22 +189,33 @@ fun AccountSettings(
                             }
 
                             Text(
-                                text = if (isLoggedIn) accountName else stringResource(R.string.login),
+                                text = if (isLoggedIn) accountName else stringResource(R.string.yt_music_login_title),
                             )
                         }
+                    },
+                    description = if (!isLoggedIn) {
+                        { Text(stringResource(R.string.yt_music_login_desc)) }
+                    } else {
+                        null
                     },
                     icon = if (!isLoggedIn) painterResource(R.drawable.login) else null,
                     trailingContent = {
                         if (isLoggedIn) {
+                            val logoutInteraction = remember { MutableInteractionSource() }
                             OutlinedButton(
                                 onClick = {
                                     Timber.d("[LOGOUT] User clicked logout button, showing dialog")
                                     showLogoutDialog = true
                                 },
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                    contentColor = MaterialTheme.colorScheme.onSurface
-                                )
+                                interactionSource = logoutInteraction,
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .pressScaleEffect(
+                                        targetScale = 0.95f,
+                                        interactionSource = logoutInteraction,
+                                    ),
                             ) {
                                 Text(stringResource(R.string.action_logout))
                             }
@@ -222,47 +236,155 @@ fun AccountSettings(
 
         Spacer(Modifier.height(8.dp))
 
-        val phoneAuthRepository = remember { com.metrolist.music.auth.PhoneAuthRepository() }
-        val currentUser by phoneAuthRepository.currentUser.collectAsStateWithLifecycle()
-        val isPhoneLoggedIn = currentUser != null
-        val phoneNumber = currentUser?.phoneNumber ?: ""
+        val currentUser by accountSettingsViewModel.cloudUser.collectAsStateWithLifecycle()
+        val currentAccount by accountSettingsViewModel.cloudAccount.collectAsStateWithLifecycle()
+        val cloudSyncStatus by accountSettingsViewModel.cloudSyncStatus.collectAsStateWithLifecycle()
+        val accountLabel = currentAccount?.displayLabel
+            ?: currentUser?.email?.takeIf { it.isNotBlank() }
+            ?: currentUser?.displayName?.takeIf { it.isNotBlank() }
+            ?: stringResource(R.string.cloud_sync_signed_in_account)
 
-        Material3SettingsGroup(
-            items = listOf(
+        val formattedLastSync = cloudSyncStatus.lastSuccessfulSyncAt?.let { timestamp ->
+            DateUtils.getRelativeTimeSpanString(
+                timestamp,
+                System.currentTimeMillis(),
+                DateUtils.MINUTE_IN_MILLIS,
+            ).toString()
+        }
+
+        val syncStatusText = when (val status = cloudSyncStatus) {
+            CloudSyncStatus.NotConnected -> stringResource(R.string.cloud_sync_status_not_connected)
+            is CloudSyncStatus.Syncing -> stringResource(R.string.syncing)
+            is CloudSyncStatus.Error -> stringResource(R.string.cloud_sync_status_error, status.message)
+            is CloudSyncStatus.Synced -> stringResource(
+                R.string.cloud_sync_last_synced,
+                formattedLastSync ?: "",
+            )
+            is CloudSyncStatus.Ready -> {
+                if (formattedLastSync != null) {
+                    stringResource(R.string.cloud_sync_last_synced, formattedLastSync)
+                } else {
+                    stringResource(R.string.cloud_sync_status_never_synced)
+                }
+            }
+        }
+
+        val isCloudSyncAvailable = accountSettingsViewModel.isCloudSyncAvailable
+        val isSargamSignedIn = currentAccount != null || (isCloudSyncAvailable && currentUser != null)
+        val cloudItems = buildList {
+            add(
                 Material3SettingsItem(
                     title = {
-                        Text(
-                            text = if (isPhoneLoggedIn) phoneNumber else stringResource(R.string.phone_login_title),
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            val profilePhoto = currentAccount?.photoUrl ?: currentUser?.photoUrl
+                            if (profilePhoto != null) {
+                                AsyncImage(
+                                    model = profilePhoto,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(36.dp).clip(CircleShape)
+                                )
+                                Spacer(Modifier.width(12.dp))
+                            }
+                            Text(
+                                text = if (isSargamSignedIn) accountLabel else stringResource(R.string.auth_account_title),
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     },
                     description = {
                         Text(
-                            text = if (isPhoneLoggedIn) "Cloud sync active across devices" else stringResource(R.string.phone_login_desc)
+                            text = when {
+                                isSargamSignedIn && isCloudSyncAvailable -> syncStatusText
+                                isSargamSignedIn -> stringResource(R.string.auth_account_local_only_desc)
+                                else -> stringResource(R.string.auth_account_signed_out_desc)
+                            },
                         )
                     },
-                    icon = painterResource(R.drawable.login),
+                    icon = if ((currentAccount?.photoUrl ?: currentUser?.photoUrl) == null) painterResource(R.drawable.login) else null,
                     trailingContent = {
-                        if (isPhoneLoggedIn) {
+                        val cloudActionInteraction = remember { MutableInteractionSource() }
+                        if (isSargamSignedIn) {
                             OutlinedButton(
-                                onClick = { phoneAuthRepository.signOut() },
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                    contentColor = MaterialTheme.colorScheme.onSurface
-                                )
+                                onClick = {
+                                    onClose()
+                                    accountSettingsViewModel.signOutCloud(context)
+                                },
+                                interactionSource = cloudActionInteraction,
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .pressScaleEffect(
+                                        targetScale = 0.95f,
+                                        interactionSource = cloudActionInteraction,
+                                    ),
                             ) {
                                 Text(stringResource(R.string.action_logout))
                             }
+                        } else {
+                            OutlinedButton(
+                                onClick = {
+                                    onClose()
+                                    accountSettingsViewModel.signOutCloud(context)
+                                },
+                                interactionSource = cloudActionInteraction,
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .pressScaleEffect(
+                                        targetScale = 0.95f,
+                                        interactionSource = cloudActionInteraction,
+                                    ),
+                            ) {
+                                Text(stringResource(R.string.auth_account_sign_in_action))
+                            }
                         }
                     },
-                    onClick = {
-                        if (!isPhoneLoggedIn) {
-                            onClose()
-                            navController.navigate("phone_login")
+                    onClick = {},
+                ),
+            )
+            if (isSargamSignedIn && isCloudSyncAvailable) {
+                val isSyncing = cloudSyncStatus.isSyncing
+                val syncActionDesc = when (cloudSyncStatus) {
+                    is CloudSyncStatus.Error -> {
+                        if (formattedLastSync != null) {
+                            "${stringResource(R.string.cloud_sync_retry_desc)} (${stringResource(R.string.cloud_sync_last_synced, formattedLastSync)})"
+                        } else {
+                            stringResource(R.string.cloud_sync_retry_desc)
                         }
                     }
+                    else -> stringResource(R.string.cloud_sync_now_desc)
+                }
+                add(
+                    Material3SettingsItem(
+                        title = {
+                            Text(
+                                text = stringResource(if (isSyncing) R.string.syncing else R.string.sync_now),
+                            )
+                        },
+                        description = { Text(text = syncActionDesc) },
+                        icon = painterResource(R.drawable.sync),
+                        trailingContent = if (isSyncing) {
+                            {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        enabled = !isSyncing,
+                        onClick = { accountSettingsViewModel.triggerCloudSyncNow() },
+                    )
                 )
-            ),
+            }
+        }
+
+        Material3SettingsGroup(
+            items = cloudItems,
             useLowContrast = true
         )
 
@@ -271,7 +393,12 @@ fun AccountSettings(
         Material3SettingsGroup(
             items = listOf(
                 Material3SettingsItem(
-                    title = { Text(stringResource(R.string.yt_sync)) },
+                    title = { Text(stringResource(R.string.yt_music_sync_title)) },
+                    description = if (!isLoggedIn) {
+                        { Text(stringResource(R.string.yt_music_sync_desc)) }
+                    } else {
+                        null
+                    },
                     icon = painterResource(R.drawable.cached),
                     trailingContent = {
                         Switch(
@@ -295,62 +422,44 @@ fun AccountSettings(
             useLowContrast = true
         )
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
 
-        Column(
-            modifier = Modifier
-                .clip(RoundedCornerShape(16.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainer)
-        ) {
-            PreferenceEntry(
-                title = { Text(stringResource(R.string.settings)) },
-                icon = {
-                    BadgedBox(
-                        badge = {
-                            if (BuildConfig.UPDATER_AVAILABLE && latestVersionName != BuildConfig.VERSION_NAME) {
-                                Badge()
-                            }
-                        }
-                    ) {
-                        Icon(painterResource(R.drawable.settings), contentDescription = null)
+        val footerItems = buildList {
+            add(
+                Material3SettingsItem(
+                    icon = painterResource(R.drawable.settings),
+                    title = { Text(stringResource(R.string.settings)) },
+                    showBadge = BuildConfig.UPDATER_AVAILABLE && latestVersionName != BuildConfig.VERSION_NAME,
+                    onClick = {
+                        onClose()
+                        navController.navigate("settings")
                     }
-                },
-                onClick = {
-                    onClose()
-                    navController.navigate("settings")
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                )
             )
-
-            Spacer(Modifier.height(4.dp))
-
             if (BuildConfig.UPDATER_AVAILABLE && latestVersionName != BuildConfig.VERSION_NAME) {
                 val releaseInfo = Updater.getCachedLatestRelease()
                 val asset = releaseInfo?.let { Updater.getReleaseAssetForCurrentVariant(it) }
-                
+
                 if (asset != null) {
-                    val coroutineScope = rememberCoroutineScope()
-                    val context = LocalContext.current
-                    PreferenceEntry(
-                        title = {
-                            Text(text = stringResource(R.string.new_version_available))
-                        },
-                        description = latestVersionName,
-                        icon = {
-                            BadgedBox(badge = { Badge() }) {
-                                Icon(painterResource(R.drawable.update), null)
+                    add(
+                        Material3SettingsItem(
+                            icon = painterResource(R.drawable.update),
+                            title = { Text(stringResource(R.string.new_version_available)) },
+                            description = { Text(latestVersionName) },
+                            showBadge = true,
+                            onClick = {
+                                onClose()
+                                navController.navigate("settings/updater")
                             }
-                        },
-                        onClick = {
-                            coroutineScope.launch {
-                                Updater.downloadAndInstallUpdate(context)
-                            }
-                        }
+                        )
                     )
                 }
             }
         }
+
+        Material3SettingsGroup(
+            items = footerItems,
+            useLowContrast = true
+        )
     }
 }

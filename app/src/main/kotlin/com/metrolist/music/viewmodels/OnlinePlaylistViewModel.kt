@@ -16,7 +16,7 @@ import com.metrolist.innertube.models.filterVideoSongs
 import com.metrolist.music.constants.HideVideoSongsKey
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.utils.dataStore
-import com.metrolist.music.utils.get
+import com.metrolist.music.utils.getSuspend
 import com.metrolist.music.utils.reportException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -24,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.stateIn
@@ -40,7 +41,7 @@ class OnlinePlaylistViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val database: MusicDatabase
 ) : ViewModel() {
-    private val playlistId = savedStateHandle.get<String>("playlistId")!!
+    private val playlistId = savedStateHandle.get<String>("playlistId").orEmpty()
 
     // Check if this is a special podcast playlist (with or without VL prefix)
     private val normalizedPlaylistId = playlistId.removePrefix("VL")
@@ -49,17 +50,24 @@ class OnlinePlaylistViewModel @Inject constructor(
     val playlist = MutableStateFlow<PlaylistItem?>(null)
     val playlistSongs = MutableStateFlow<List<SongItem>>(emptyList())
 
-    private val _isLoading = MutableStateFlow(true)
+    private val _isLoading = MutableStateFlow(playlistId.isNotBlank())
     val isLoading = _isLoading.asStateFlow()
 
-    private val _error = MutableStateFlow<String?>(null)
+    private val _error = MutableStateFlow<String?>(
+        if (playlistId.isBlank()) "Invalid playlist ID" else null,
+    )
     val error = _error.asStateFlow()
 
     private val _isLoadingMore = MutableStateFlow(false)
     val isLoadingMore = _isLoadingMore.asStateFlow()
 
-    val dbPlaylist = database.playlistByBrowseId(playlistId)
-        .stateIn(viewModelScope, SharingStarted.Lazily, null)
+    val dbPlaylist: StateFlow<com.metrolist.music.db.entities.Playlist?> =
+        if (playlistId.isBlank()) {
+            MutableStateFlow<com.metrolist.music.db.entities.Playlist?>(null).asStateFlow()
+        } else {
+            database.playlistByBrowseId(playlistId)
+                .stateIn(viewModelScope, SharingStarted.Lazily, null)
+        }
 
     var continuation: String? = null
         private set
@@ -67,10 +75,17 @@ class OnlinePlaylistViewModel @Inject constructor(
     private var proactiveLoadJob: Job? = null
 
     init {
-        fetchInitialPlaylistData()
+        if (playlistId.isNotBlank()) {
+            fetchInitialPlaylistData()
+        }
     }
 
     private fun fetchInitialPlaylistData() {
+        if (playlistId.isBlank()) {
+            _isLoading.value = false
+            _error.value = "Invalid playlist ID"
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             _isLoading.value = true
             _error.value = null
@@ -234,6 +249,7 @@ class OnlinePlaylistViewModel @Inject constructor(
     }
 
     fun loadMoreSongs() {
+        if (playlistId.isBlank()) return
         if (_isLoadingMore.value) return // Already loading more (manually)
         
         val tokenForManualLoad = continuation ?: return // No more songs to load
@@ -261,12 +277,17 @@ class OnlinePlaylistViewModel @Inject constructor(
     }
 
     fun retry() {
+        if (playlistId.isBlank()) {
+            _isLoading.value = false
+            _error.value = "Invalid playlist ID"
+            return
+        }
         proactiveLoadJob?.cancel()
         fetchInitialPlaylistData() // This will also restart proactive loading if applicable
     }
 
-    private fun applySongFilters(songs: List<SongItem>): List<SongItem> {
-        val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
+    private suspend fun applySongFilters(songs: List<SongItem>): List<SongItem> {
+        val hideVideoSongs = context.dataStore.getSuspend(HideVideoSongsKey, false)
         return songs
             .distinctBy { it.id }
             .filterVideoSongs(hideVideoSongs)

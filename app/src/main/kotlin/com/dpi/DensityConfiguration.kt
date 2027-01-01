@@ -1,11 +1,10 @@
 package com.dpi
 
-import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.Application
 import android.content.Context
 import android.content.res.Configuration
 import android.content.res.Resources
-import android.util.Log
 import timber.log.Timber
 import kotlin.math.roundToInt
 
@@ -17,32 +16,49 @@ internal class DensityConfiguration(
     private val densityScale: Float
 ) : ActivityLifecycleManager() {
 
-    private var originalDensityDpi: Int = 0
+    internal var originalDensityDpi: Int = 0
+        private set
 
     /**
      * Applies the density scaling to the application context.
      * This method should be called once during initialization.
      */
-    @SuppressLint("LogNotTimber")
-    fun applyDensityScaling(context: Context) {
-        if (densityScale == 1.0f) return
+    fun applyDensityScaling(
+        context: Context,
+        application: Application? = context.applicationContext as? Application,
+    ) {
+        if (!isValidDensityScale(densityScale) || densityScale == 1.0f) return
+        if (application == null) return
 
         try {
-            onCreate()
             val resources = context.resources
             val config = Configuration(resources.configuration)
+            if (config.densityDpi <= 0) return
+
+            val scaledDpi = computeScaledDensityDpi(config.densityDpi, densityScale) ?: return
+
+            // Capture original density before registering lifecycle callbacks.
             originalDensityDpi = config.densityDpi
-            updateDensityDpi(config, resources)
+            if (!initialize(application)) {
+                originalDensityDpi = 0
+                return
+            }
+
+            updateDensityDpi(config, resources, scaledDpi)
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to apply configuration", e)
+            originalDensityDpi = 0
+            Timber.tag(TAG).w(e, "Failed to apply configuration")
         }
     }
 
     /**
      * Updates the density DPI in the configuration and applies it to resources.
      */
-    private fun updateDensityDpi(config: Configuration, resources: Resources) {
-        val newDensityDpi = (originalDensityDpi * densityScale).roundToInt()
+    private fun updateDensityDpi(
+        config: Configuration,
+        resources: Resources,
+        newDensityDpi: Int,
+    ) {
         config.densityDpi = newDensityDpi
         Timber.tag(TAG).i("Updated densityDpi to: $newDensityDpi")
         @Suppress("DEPRECATION")
@@ -74,8 +90,11 @@ internal class DensityConfiguration(
      * Applies the density configuration to a specific activity's resources.
      */
     private fun applyDensityToActivity(activity: Activity) {
+        if (!isValidDensityScale(densityScale) || densityScale == 1.0f || originalDensityDpi <= 0) return
         try {
-            updateDensityDpi(activity.resources.configuration, activity.resources)
+            val newDensityDpi = computeScaledDensityDpi(originalDensityDpi, densityScale) ?: return
+            val configCopy = Configuration(activity.resources.configuration)
+            updateDensityDpi(configCopy, activity.resources, newDensityDpi)
         } catch (e: Exception) {
             Timber.tag(TAG).w(e, "Failed to update density for activity")
         }
@@ -83,5 +102,23 @@ internal class DensityConfiguration(
 
     companion object {
         private val TAG = DensityConfiguration::class.java.simpleName
+
+        internal const val MIN_DENSITY_SCALE = 0.25f
+        internal const val MAX_DENSITY_SCALE = 4.0f
+        internal const val MAX_DENSITY_DPI = 1280
+
+        internal fun isValidDensityScale(scale: Float): Boolean =
+            scale.isFinite() && scale in MIN_DENSITY_SCALE..MAX_DENSITY_SCALE
+
+        internal fun computeScaledDensityDpi(
+            originalDpi: Int,
+            scale: Float,
+        ): Int? {
+            if (originalDpi <= 0 || !isValidDensityScale(scale)) return null
+            val scaledDpi = originalDpi.toDouble() * scale.toDouble()
+            if (!scaledDpi.isFinite() || scaledDpi > MAX_DENSITY_DPI) return null
+            val rounded = scaledDpi.roundToInt()
+            return rounded.takeIf { it in 1..MAX_DENSITY_DPI }
+        }
     }
 }

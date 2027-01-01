@@ -9,8 +9,13 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.metrolist.music.db.MusicDatabase
+import com.metrolist.music.db.entities.Album
+import com.metrolist.music.db.entities.Artist
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import javax.inject.Inject
 
@@ -19,10 +24,20 @@ class ArtistAlbumsViewModel @Inject constructor(
     database: MusicDatabase,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
-    private val artistId = savedStateHandle.get<String>("artistId")!!
-    val artist = database.artist(artistId)
-        .stateIn(viewModelScope, SharingStarted.Lazily, null)
+    private val artistId = savedStateHandle.get<String>("artistId").orEmpty()
+    val artist: StateFlow<Artist?> =
+        if (artistId.isBlank()) {
+            MutableStateFlow<Artist?>(null).asStateFlow()
+        } else {
+            database.artist(artistId)
+                .stateIn(viewModelScope, SharingStarted.Lazily, null)
+        }
 
-    val albums = database.artistAlbumsPreview(artistId)
-        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+    val albums: StateFlow<List<Album>> =
+        if (artistId.isBlank()) {
+            MutableStateFlow<List<Album>>(emptyList()).asStateFlow()
+        } else {
+            database.artistAlbumsPreview(artistId)
+                .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+        }
 }

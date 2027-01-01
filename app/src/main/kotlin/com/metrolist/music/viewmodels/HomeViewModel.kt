@@ -26,6 +26,8 @@ import com.metrolist.innertube.models.filterYoutubeShorts
 import com.metrolist.innertube.pages.ExplorePage
 import com.metrolist.innertube.pages.HomePage
 import com.metrolist.innertube.utils.completed
+import com.metrolist.music.R
+import com.metrolist.music.auth.GoogleAuthRepository
 import com.metrolist.music.constants.AccountNameKey
 import com.metrolist.music.constants.HideExplicitKey
 import com.metrolist.music.constants.HideVideoSongsKey
@@ -36,6 +38,7 @@ import com.metrolist.music.constants.QuickPicksKey
 import com.metrolist.music.constants.ShowWrappedCardKey
 import com.metrolist.music.constants.UserPromptedForNameKey
 import com.metrolist.music.constants.WrappedSeenKey
+import com.metrolist.music.constants.WrappedSeenYearKey
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.Album
 import com.metrolist.music.db.entities.LocalItem
@@ -45,11 +48,13 @@ import com.metrolist.music.extensions.filterVideoSongs
 import com.metrolist.music.extensions.toEnum
 import com.metrolist.music.models.SimilarRecommendation
 import com.metrolist.music.ui.screens.wrapped.WrappedAudioService
+import com.metrolist.music.ui.screens.wrapped.WrappedConstants
 import com.metrolist.music.ui.screens.wrapped.WrappedManager
 import com.metrolist.music.utils.SyncUtils
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.safeDataStoreEdit
-import com.metrolist.music.utils.get
+import com.metrolist.music.utils.getSuspend
+import com.metrolist.music.utils.getSensitive
 import com.metrolist.music.utils.reportException
 import com.metrolist.music.utils.toUserFriendlyMessage
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -88,6 +93,7 @@ class HomeViewModel @Inject constructor(
     val syncUtils: SyncUtils,
     val wrappedManager: WrappedManager,
     private val wrappedAudioService: WrappedAudioService,
+    private val googleAuthRepository: GoogleAuthRepository,
 ) : ViewModel() {
     val isRefreshing = MutableStateFlow(false)
     val isLoading = MutableStateFlow(true)
@@ -257,8 +263,12 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    val accountName = MutableStateFlow("Guest")
-    val accountImageUrl = MutableStateFlow<String?>(null)
+    private fun defaultSignedInDisplayName(): String =
+        googleAuthRepository.currentAccount.value?.displayName?.takeIf { it.isNotBlank() }
+            ?: context.getString(R.string.app_name)
+
+    val accountName = MutableStateFlow(defaultSignedInDisplayName())
+    val accountImageUrl = MutableStateFlow(googleAuthRepository.currentAccount.value?.photoUrl)
 
     val userPromptedForName: StateFlow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[UserPromptedForNameKey] ?: false
@@ -271,21 +281,31 @@ class HomeViewModel @Inject constructor(
                 prefs[UserPromptedForNameKey] = true
             }
             withContext(Dispatchers.Main) {
-                accountName.value = name.ifBlank { "Guest" }
+                accountName.value = name.ifBlank { defaultSignedInDisplayName() }
             }
         }
     }
 
 	val showWrappedCard: StateFlow<Boolean> = context.dataStore.data.map { prefs ->
         val showWrappedPref = prefs[ShowWrappedCardKey] ?: false
-        val seen = prefs[WrappedSeenKey] ?: false
-        val isBeforeDate = LocalDate.now().isBefore(LocalDate.of(2026, 2, 1))
-
-        isBeforeDate && (!seen || showWrappedPref)
+        val legacySeen = prefs[WrappedSeenKey] ?: false
+        val seenYear = prefs[WrappedSeenYearKey]
+        WrappedConstants.shouldShowWrappedCard(
+            date = LocalDate.now(),
+            showWrappedPref = showWrappedPref,
+            seenYear = seenYear,
+            legacySeen = legacySeen,
+        )
     }.stateIn(viewModelScope, SharingStarted.Lazily, false)
 
     val wrappedSeen: StateFlow<Boolean> = context.dataStore.data.map { prefs ->
-        prefs[WrappedSeenKey] ?: false
+        val targetYear = WrappedConstants.resolveWrappedYear()
+        val seenYear = prefs[WrappedSeenYearKey]
+        if (seenYear != null) {
+            seenYear == targetYear
+        } else {
+            (prefs[WrappedSeenKey] ?: false) && targetYear == 2025
+        }
     }.stateIn(viewModelScope, SharingStarted.Lazily, false)
 
     fun togglePin(item: YTItem) {
@@ -302,8 +322,10 @@ class HomeViewModel @Inject constructor(
 
     fun markWrappedAsSeen() {
         viewModelScope.launch(Dispatchers.IO) {
+            val seenYear = wrappedManager.state.value.year
             context.safeDataStoreEdit {
                 it[WrappedSeenKey] = true
+                it[WrappedSeenYearKey] = seenYear
             }
         }
     }
@@ -313,7 +335,7 @@ class HomeViewModel @Inject constructor(
     private var isProcessingAccountData = false
 
     private suspend fun getDailyDiscover() {
-        val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
+        val hideVideoSongs = context.dataStore.getSuspend(HideVideoSongsKey, false)
         val likedSongs = database.likedSongsByCreateDateAsc().first()
         if (likedSongs.isEmpty()) return
 
@@ -361,7 +383,7 @@ class HomeViewModel @Inject constructor(
     }
 
     private suspend fun getQuickPicks() {
-        val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
+        val hideVideoSongs = context.dataStore.getSuspend(HideVideoSongsKey, false)
         when (quickPicksEnum.first()) {
             QuickPicks.QUICK_PICKS -> {
                 val relatedSongs = database.quickPicks().first().filterVideoSongs(hideVideoSongs)
@@ -486,9 +508,9 @@ class HomeViewModel @Inject constructor(
         isLoading.value = true
         isError.value = false
         errorMessage.value = null
-        val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-        val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
-        val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
+        val hideExplicit = context.dataStore.getSuspend(HideExplicitKey, false)
+        val hideVideoSongs = context.dataStore.getSuspend(HideVideoSongsKey, false)
+        val hideYoutubeShorts = context.dataStore.getSuspend(HideYoutubeShortsKey, false)
         val fromTimeStamp = LocalDateTime.now().minusWeeks(2)
 
         // Phase 1: Fast Local Database Load (<10ms)
@@ -639,12 +661,12 @@ class HomeViewModel @Inject constructor(
     private val _isLoadingMore = MutableStateFlow(false)
     fun loadMoreYouTubeItems(continuation: String?) {
         if (continuation == null || _isLoadingMore.value) return
-        val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-        val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
-        val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
 
         viewModelScope.launch(Dispatchers.IO) {
             _isLoadingMore.value = true
+            val hideExplicit = context.dataStore.getSuspend(HideExplicitKey, false)
+            val hideVideoSongs = context.dataStore.getSuspend(HideVideoSongsKey, false)
+            val hideYoutubeShorts = context.dataStore.getSuspend(HideYoutubeShortsKey, false)
             val nextSections = YouTube.home(continuation).getOrNull() ?: run {
                 _isLoadingMore.value = false
                 return@launch
@@ -678,9 +700,9 @@ class HomeViewModel @Inject constructor(
         }
 
         viewModelScope.launch(Dispatchers.IO) {
-            val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-            val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
-            val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
+            val hideExplicit = context.dataStore.getSuspend(HideExplicitKey, false)
+            val hideVideoSongs = context.dataStore.getSuspend(HideVideoSongsKey, false)
+            val hideYoutubeShorts = context.dataStore.getSuspend(HideYoutubeShortsKey, false)
             val nextSections = YouTube.home(params = chip.endpoint?.params).getOrNull() ?: return@launch
 
             homePage.value = nextSections.copy(
@@ -715,7 +737,7 @@ class HomeViewModel @Inject constructor(
     }
 
     private suspend fun loadAccountPlaylists() {
-        val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
+        val hideYoutubeShorts = context.dataStore.getSuspend(HideYoutubeShortsKey, false)
         YouTube.library("FEmusic_liked_playlists").completed().onSuccess {
             accountPlaylists.value = it.items.filterIsInstance<PlaylistItem>()
                 .filterOutNulls()
@@ -741,9 +763,9 @@ class HomeViewModel @Inject constructor(
             // If a chip is selected, reload the chip's content instead of the default home
             val currentChip = selectedChip.value
             if (currentChip != null) {
-                val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-                val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
-                val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
+                val hideExplicit = context.dataStore.getSuspend(HideExplicitKey, false)
+                val hideVideoSongs = context.dataStore.getSuspend(HideVideoSongsKey, false)
+                val hideYoutubeShorts = context.dataStore.getSuspend(HideYoutubeShortsKey, false)
                 val nextSections = YouTube.home(params = currentChip.endpoint?.params).getOrNull()
                 if (nextSections != null) {
                     homePage.value = nextSections.copy(
@@ -778,10 +800,12 @@ class HomeViewModel @Inject constructor(
         // Prepare wrapped data in background
         viewModelScope.launch(Dispatchers.IO) {
             showWrappedCard.collect { shouldShow ->
-                if (shouldShow && !wrappedManager.state.value.isDataReady) {
+                val targetYear = WrappedConstants.resolveWrappedYear()
+                val currentState = wrappedManager.state.value
+                if (shouldShow && (!currentState.isDataReady || currentState.year != targetYear)) {
                     try {
-                        wrappedManager.prepare()
-                        val state = wrappedManager.state.first { it.isDataReady }
+                        wrappedManager.prepare(targetYear)
+                        val state = wrappedManager.state.first { it.isDataReady && it.year == targetYear }
                         val trackMap = state.trackMap
                         if (trackMap.isNotEmpty()) {
                             val firstTrackId = trackMap.entries.first().value
@@ -797,7 +821,7 @@ class HomeViewModel @Inject constructor(
         // Listen for cookie changes and reload account data
         viewModelScope.launch(Dispatchers.IO) {
             context.dataStore.data
-                .map { it[InnerTubeCookieKey] }
+                .map { it.getSensitive(InnerTubeCookieKey) }
                 .collect { cookie ->
                     if (isProcessingAccountData) return@collect
 
@@ -827,8 +851,8 @@ class HomeViewModel @Inject constructor(
                             }
                         } else {
                             val storedName = context.dataStore.data.map { it[AccountNameKey] }.firstOrNull()
-                            accountName.value = storedName.takeIf { !it.isNullOrBlank() } ?: "Guest"
-                            accountImageUrl.value = null
+                            accountName.value = storedName.takeIf { !it.isNullOrBlank() } ?: defaultSignedInDisplayName()
+                            accountImageUrl.value = googleAuthRepository.currentAccount.value?.photoUrl
                             accountPlaylists.value = null
                         }
                     } finally {
@@ -869,7 +893,7 @@ class HomeViewModel @Inject constructor(
         isLoading.value = true
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val cookie = context.dataStore.get(InnerTubeCookieKey, "")
+                val cookie = context.dataStore.getSuspend(InnerTubeCookieKey, "")
 
                 if (!cookie.isNullOrEmpty()) {
                     YouTube.cookie = cookie

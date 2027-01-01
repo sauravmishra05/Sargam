@@ -15,13 +15,17 @@ import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.reportException
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import javax.inject.Inject
@@ -29,6 +33,127 @@ import javax.inject.Inject
 private const val MAX_LYRICS_FETCH_MS = 25000L
 private const val PER_PROVIDER_TIMEOUT_MS = 8000L
 private const val PROVIDER_NONE = ""
+
+internal suspend fun fetchFirstAvailableLyrics(
+    enabledProviders: List<LyricsProvider>,
+    fetchFromProvider: suspend (LyricsProvider) -> Result<String>,
+    perProviderTimeoutMs: Long = PER_PROVIDER_TIMEOUT_MS,
+    maxFetchMs: Long = MAX_LYRICS_FETCH_MS,
+): LyricsWithProvider {
+    val result = withTimeoutOrNull(maxFetchMs) {
+        for (provider in enabledProviders) {
+            Timber.tag("LyricsHelper").d("Trying provider: ${provider.name}")
+            val providerResult = try {
+                withTimeoutOrNull(perProviderTimeoutMs) {
+                    fetchFromProvider(provider)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.tag("LyricsHelper").w("${provider.name} threw: ${e.message}")
+                null
+            }
+
+            val rawLyrics = providerResult?.getOrNull()?.takeIf { it.isNotBlank() }
+            if (providerResult != null && providerResult.isSuccess && rawLyrics != null) {
+                val filtered = LyricsUtils.filterLyricsCreditLines(rawLyrics)
+                if (filtered.isNotBlank()) {
+                    Timber.tag("LyricsHelper").i("Got lyrics from ${provider.name}")
+                    return@withTimeoutOrNull LyricsWithProvider(filtered, provider.name)
+                }
+                Timber.tag("LyricsHelper").w("${provider.name} returned blank lyrics after filtering")
+            } else {
+                val errorMsg =
+                    when {
+                        providerResult == null -> "timeout or exception"
+                        providerResult.isSuccess -> "blank lyrics"
+                        else -> providerResult.exceptionOrNull()?.message ?: "unknown error"
+                    }
+                Timber.tag("LyricsHelper").w("${provider.name} failed: $errorMsg")
+            }
+        }
+
+        Timber.tag("LyricsHelper").w("No lyrics found after checking all providers")
+        LyricsWithProvider(LYRICS_NOT_FOUND, PROVIDER_NONE)
+    }
+
+    return result ?: LyricsWithProvider(LYRICS_NOT_FOUND, PROVIDER_NONE)
+}
+
+internal suspend fun fetchAllLyricsStructured(
+    enabledProviders: List<LyricsProvider>,
+    fetchFromProvider: suspend (LyricsProvider, (String) -> Unit) -> Unit,
+    callback: (LyricsResult) -> Unit,
+    onError: (Exception) -> Unit = ::reportException,
+    onJobStarted: (Job) -> Unit = {},
+    onJobFinished: (Job) -> Unit = {},
+): List<LyricsResult>? =
+    supervisorScope {
+        val allResult = mutableListOf<LyricsResult>()
+        val callbackMutex = Any()
+
+        val requestJob = launch {
+            val otherProviders = enabledProviders.filter { it.name != "LyricsPlus" }
+            val lyricsPlusProvider = enabledProviders.find { it.name == "LyricsPlus" }
+
+            val otherJobs = otherProviders.map { provider ->
+                launch {
+                    try {
+                        fetchFromProvider(provider) { lyrics ->
+                            if (!isActive) return@fetchFromProvider
+                            val filteredLyrics = LyricsUtils.filterLyricsCreditLines(lyrics)
+                            if (filteredLyrics.isBlank()) return@fetchFromProvider
+                            val result = LyricsResult(provider.name, filteredLyrics)
+                            synchronized(callbackMutex) {
+                                if (!isActive) return@fetchFromProvider
+                                allResult += result
+                                callback(result)
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        onError(e)
+                    }
+                }
+            }
+            otherJobs.forEach { it.join() }
+
+            currentCoroutineContext().ensureActive()
+
+            val otherLyricsCount = synchronized(callbackMutex) {
+                allResult.count { it.providerName != "LyricsPlus" }
+            }
+            if (lyricsPlusProvider != null && otherLyricsCount <= 2) {
+                try {
+                    fetchFromProvider(lyricsPlusProvider) { lyrics ->
+                        if (!isActive) return@fetchFromProvider
+                        val filteredLyrics = LyricsUtils.filterLyricsCreditLines(lyrics)
+                        if (filteredLyrics.isBlank()) return@fetchFromProvider
+                        val result = LyricsResult(lyricsPlusProvider.name, filteredLyrics)
+                        synchronized(callbackMutex) {
+                            if (!isActive) return@fetchFromProvider
+                            allResult += result
+                            callback(result)
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    onError(e)
+                }
+            }
+        }
+
+        onJobStarted(requestJob)
+        try {
+            requestJob.join()
+        } finally {
+            onJobFinished(requestJob)
+        }
+
+        if (requestJob.isCancelled) null else synchronized(callbackMutex) { allResult.toList() }
+    }
 
 class LyricsHelper
 @Inject
@@ -43,6 +168,7 @@ constructor(
             }.distinctUntilChanged()
 
     private val cache = LruCache<String, List<LyricsResult>>(MAX_CACHE_SIZE)
+    @Volatile
     private var currentLyricsJob: Job? = null
 
     suspend fun getLyrics(mediaMetadata: MediaMetadata): LyricsWithProvider {
@@ -53,9 +179,10 @@ constructor(
             return LyricsWithProvider(cached.lyrics, cached.providerName)
         }
 
-        val orderedProviders = context.dataStore.data
-            .map { preferences -> resolveLyricsProviders(preferences) }
-            .first()
+        val preferences = withContext(Dispatchers.IO) {
+            context.dataStore.data.first()
+        }
+        val orderedProviders = resolveLyricsProviders(preferences)
 
         val isNetworkAvailable = try {
             networkConnectivity.isCurrentlyConnected()
@@ -67,48 +194,26 @@ constructor(
             return LyricsWithProvider(LYRICS_NOT_FOUND, PROVIDER_NONE)
         }
 
-        val result = withTimeoutOrNull(MAX_LYRICS_FETCH_MS) {
-            val cleanedTitle = LyricsUtils.cleanTitleForSearch(mediaMetadata.title)
-            val enabledProviders = orderedProviders.filter { it.isEnabled(context) }
+        val cleanedTitle = LyricsUtils.cleanTitleForSearch(mediaMetadata.title)
+        val enabledProviders = orderedProviders.filter { it.isEnabled(preferences) }
+        val artists = mediaMetadata.artists.joinToString { it.name }
 
-            Timber.tag("LyricsHelper").d("Starting sequential fetch for: $cleanedTitle by ${mediaMetadata.artists.joinToString { it.name }}")
-            Timber.tag("LyricsHelper").d("Enabled providers in order: ${enabledProviders.joinToString { it.name }}")
+        Timber.tag("LyricsHelper").d("Starting sequential fetch for: $cleanedTitle by $artists")
+        Timber.tag("LyricsHelper").d("Enabled providers in order: ${enabledProviders.joinToString { it.name }}")
 
-            for (provider in enabledProviders) {
-                Timber.tag("LyricsHelper").d("Trying provider: ${provider.name}")
-                val providerResult = try {
-                    withTimeoutOrNull(PER_PROVIDER_TIMEOUT_MS) {
-                        provider.getLyrics(
-                            context,
-                            mediaMetadata.id,
-                            cleanedTitle,
-                            mediaMetadata.artists.joinToString { it.name },
-                            mediaMetadata.duration,
-                            mediaMetadata.album?.title,
-                        )
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Timber.tag("LyricsHelper").w("${provider.name} threw: ${e.message}")
-                    null
-                }
-
-                if (providerResult != null && providerResult.isSuccess) {
-                    Timber.tag("LyricsHelper").i("Got lyrics from ${provider.name}")
-                    val filtered = LyricsUtils.filterLyricsCreditLines(providerResult.getOrNull()!!)
-                    return@withTimeoutOrNull LyricsWithProvider(filtered, provider.name)
-                } else {
-                    val errorMsg = providerResult?.exceptionOrNull()?.message ?: "timeout or exception"
-                    Timber.tag("LyricsHelper").w("${provider.name} failed: $errorMsg")
-                }
-            }
-
-            Timber.tag("LyricsHelper").w("No lyrics found after checking all providers")
-            LyricsWithProvider(LYRICS_NOT_FOUND, PROVIDER_NONE)
-        }
-
-        return result ?: LyricsWithProvider(LYRICS_NOT_FOUND, PROVIDER_NONE)
+        return fetchFirstAvailableLyrics(
+            enabledProviders = enabledProviders,
+            fetchFromProvider = { provider ->
+                provider.getLyrics(
+                    context,
+                    mediaMetadata.id,
+                    cleanedTitle,
+                    artists,
+                    mediaMetadata.duration,
+                    mediaMetadata.album?.title,
+                )
+            },
+        )
     }
 
     suspend fun getAllLyrics(
@@ -135,63 +240,30 @@ constructor(
 
         if (!isNetworkAvailable) return
 
-        val allResult = mutableListOf<LyricsResult>()
-        currentLyricsJob = CoroutineScope(SupervisorJob()).launch {
+        val results = withContext(Dispatchers.IO) {
             val cleanedTitle = LyricsUtils.cleanTitleForSearch(songTitle)
-            val allProviders = context.dataStore.data
-                .map { preferences -> resolveLyricsProviders(preferences) }
-                .first()
-            val enabledProviders = allProviders.filter { it.isEnabled(context) }
+            val preferences = context.dataStore.data.first()
+            val allProviders = resolveLyricsProviders(preferences)
+            val enabledProviders = allProviders.filter { it.isEnabled(preferences) }
 
-            val otherProviders = enabledProviders.filter { it.name != "LyricsPlus" }
-            val lyricsPlusProvider = enabledProviders.find { it.name == "LyricsPlus" }
-
-            val callbackMutex = Any()
-
-            val otherJobs = otherProviders.map { provider ->
-                launch {
-                    try {
-                        provider.getAllLyrics(context, mediaId, cleanedTitle, songArtists, duration, album) { lyrics ->
-                            val filteredLyrics = LyricsUtils.filterLyricsCreditLines(lyrics)
-                            val result = LyricsResult(provider.name, filteredLyrics)
-                            synchronized(callbackMutex) {
-                                allResult += result
-                                callback(result)
-                            }
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        reportException(e)
+            fetchAllLyricsStructured(
+                enabledProviders = enabledProviders,
+                fetchFromProvider = { provider, onLyrics ->
+                    provider.getAllLyrics(context, mediaId, cleanedTitle, songArtists, duration, album, onLyrics)
+                },
+                callback = callback,
+                onJobStarted = { currentLyricsJob = it },
+                onJobFinished = { finished ->
+                    if (currentLyricsJob === finished) {
+                        currentLyricsJob = null
                     }
-                }
-            }
-            otherJobs.forEach { it.join() }
-
-            val otherLyricsCount = allResult.count { it.providerName != "LyricsPlus" }
-            if (lyricsPlusProvider != null && otherLyricsCount <= 2) {
-                launch {
-                    try {
-                        lyricsPlusProvider.getAllLyrics(context, mediaId, cleanedTitle, songArtists, duration, album) { lyrics ->
-                            val filteredLyrics = LyricsUtils.filterLyricsCreditLines(lyrics)
-                            val result = LyricsResult(lyricsPlusProvider.name, filteredLyrics)
-                            synchronized(callbackMutex) {
-                                allResult += result
-                                callback(result)
-                            }
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        reportException(e)
-                    }
-                }.join()
-            }
-
-            cache.put(cacheKey, allResult)
+                },
+            )
         }
 
-        currentLyricsJob?.join()
+        if (results != null) {
+            cache.put(cacheKey, results)
+        }
     }
 
     private fun resolveLyricsProviders(preferences: androidx.datastore.preferences.core.Preferences): List<LyricsProvider> {

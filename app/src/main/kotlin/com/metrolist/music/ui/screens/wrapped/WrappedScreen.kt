@@ -182,7 +182,7 @@ fun WrappedScreenContent() {
         }
 
     LaunchedEffect(Unit) {
-        manager.prepare()
+        manager.prepare(WrappedConstants.resolveWrappedYear())
     }
 
     LaunchedEffect(pagerState, state.trackMap) {
@@ -223,7 +223,10 @@ fun WrappedScreenContent() {
         ) { page ->
             when (screens[page]) {
                 is WrappedScreenType.Welcome -> {
-                    WrappedIntro { scope.launch { pagerState.animateScrollToPage(page = 1) } }
+                    WrappedIntro(
+                        year = state.year,
+                        dateRange = state.dateRangeText,
+                    ) { scope.launch { pagerState.animateScrollToPage(page = 1) } }
                 }
 
                 is WrappedScreenType.MinutesTease -> {

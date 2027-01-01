@@ -1,0 +1,191 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "rooms": {
+      ".read": false,
+      ".write": false,
+      "$roomCode": {
+        "meta": {
+          ".read": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && (!data.exists() || data.child('hostId').val() === auth.uid || root.child('rooms').child($roomCode).child('users').child(auth.uid).exists() || root.child('rooms').child($roomCode).child('joinRequests').child(auth.uid).exists() || (!data.child('isClosed').val() && data.child('expiresAt').val() > now))",
+          ".write": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && ((!data.exists() && newData.exists() && newData.child('hostId').val() === auth.uid && newData.child('isClosed').val() === false && newData.child('createdAt').val() === now && newData.child('lastActiveAt').val() === now && newData.child('expiresAt').val() > now && newData.child('expiresAt').val() <= now + 86400000) || (data.exists() && data.child('hostId').val() === auth.uid && newData.exists() && (newData.child('hostId').val() === auth.uid || (!data.child('isClosed').val() && newData.child('isClosed').val() === false && data.child('expiresAt').val() > now && root.child('rooms').child($roomCode).child('users').child(newData.child('hostId').val()).exists() && !root.child('rooms').child($roomCode).child('blocked').child(newData.child('hostId').val()).exists())) && newData.child('createdAt').val() === data.child('createdAt').val() && newData.child('expiresAt').val() === data.child('expiresAt').val() && newData.child('expiresAt').val() <= now + 86400000 && newData.child('lastActiveAt').val() === now && (data.child('isClosed').val() === false || newData.child('isClosed').val() === true)) || (data.exists() && data.child('hostId').val() === auth.uid && !newData.exists()))",
+          ".validate": "newData.hasChildren(['hostId', 'createdAt', 'expiresAt', 'lastActiveAt', 'isClosed', 'autoApproveJoins', 'autoApproveSuggestions']) && newData.child('hostId').isString() && newData.child('hostId').val().length > 0 && newData.child('hostId').val().length <= 128 && newData.child('createdAt').isNumber() && newData.child('expiresAt').isNumber() && newData.child('lastActiveAt').isNumber() && newData.child('isClosed').isBoolean() && newData.child('autoApproveJoins').isBoolean() && newData.child('autoApproveSuggestions').isBoolean()",
+          "hostId": {},
+          "createdAt": {},
+          "expiresAt": {},
+          "lastActiveAt": {},
+          "isClosed": {},
+          "autoApproveJoins": {},
+          "autoApproveSuggestions": {},
+          "$other": {
+            ".validate": false
+          }
+        },
+        "users": {
+          ".read": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && (root.child('rooms').child($roomCode).child('meta/hostId').val() === auth.uid || data.child(auth.uid).exists())",
+          ".write": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && !newData.exists() && root.child('rooms').child($roomCode).child('meta/hostId').val() === auth.uid",
+          "$uid": {
+            ".read": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && ($uid === auth.uid || root.child('rooms').child($roomCode).child('meta/hostId').val() === auth.uid)",
+            ".write": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && (root.child('rooms').child($roomCode).child('meta/hostId').val() === auth.uid || (!data.exists() && newData.exists() && $uid === auth.uid && root.child('rooms').child($roomCode).child('meta/autoApproveJoins').val() === true && !root.child('rooms').child($roomCode).child('meta/isClosed').val() && root.child('rooms').child($roomCode).child('meta/expiresAt').val() > now && !root.child('rooms').child($roomCode).child('blocked').child(auth.uid).exists() && newData.child('isHost').val() === false && newData.child('joinedAt').val() === now && newData.child('lastSeen').val() === now) || (data.exists() && $uid === auth.uid && ((newData.exists() && newData.child('userId').val() === data.child('userId').val() && newData.child('username').val() === data.child('username').val() && newData.child('isHost').val() === data.child('isHost').val() && newData.child('joinedAt').val() === data.child('joinedAt').val() && newData.child('lastSeen').val() === now) || (!newData.exists() && root.child('rooms').child($roomCode).child('meta/hostId').val() !== auth.uid))))",
+            ".validate": "$uid.length > 0 && $uid.length <= 128 && newData.hasChildren(['userId', 'username', 'isHost', 'isConnected', 'joinedAt', 'lastSeen']) && newData.child('userId').val() === $uid && newData.child('username').isString() && newData.child('username').val().length > 0 && newData.child('username').val().length <= 40 && newData.child('isHost').isBoolean() && newData.child('isConnected').isBoolean() && newData.child('joinedAt').isNumber() && newData.child('lastSeen').isNumber()",
+            "userId": {},
+            "username": {},
+            "isHost": {},
+            "isConnected": {},
+            "joinedAt": {},
+            "lastSeen": {},
+            "$other": {
+              ".validate": false
+            }
+          }
+        },
+        "joinRequests": {
+          ".read": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && root.child('rooms').child($roomCode).child('meta/hostId').val() === auth.uid",
+          ".write": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && !newData.exists() && root.child('rooms').child($roomCode).child('meta/hostId').val() === auth.uid",
+          "$uid": {
+            ".read": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && ($uid === auth.uid || root.child('rooms').child($roomCode).child('meta/hostId').val() === auth.uid)",
+            ".write": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && (root.child('rooms').child($roomCode).child('meta/hostId').val() === auth.uid || ($uid === auth.uid && ((newData.exists() && !root.child('rooms').child($roomCode).child('meta/isClosed').val() && root.child('rooms').child($roomCode).child('meta/expiresAt').val() > now && !root.child('rooms').child($roomCode).child('blocked').child(auth.uid).exists() && !root.child('rooms').child($roomCode).child('users').child(auth.uid).exists() && newData.child('status').val() === 'pending' && newData.child('requestedAt').val() === now && !newData.child('reason').exists()) || (!newData.exists()))))",
+            ".validate": "$uid.length > 0 && $uid.length <= 128 && newData.hasChildren(['userId', 'username', 'status', 'requestedAt']) && newData.child('userId').val() === $uid && newData.child('username').isString() && newData.child('username').val().length > 0 && newData.child('username').val().length <= 40 && (newData.child('status').val() === 'pending' || newData.child('status').val() === 'rejected') && newData.child('requestedAt').isNumber() && (!newData.child('reason').exists() || (newData.child('reason').isString() && newData.child('reason').val().length <= 200))",
+            "userId": {},
+            "username": {},
+            "status": {},
+            "reason": {},
+            "requestedAt": {},
+            "$other": {
+              ".validate": false
+            }
+          }
+        },
+        "playback": {
+          ".read": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && (root.child('rooms').child($roomCode).child('meta/hostId').val() === auth.uid || root.child('rooms').child($roomCode).child('users').child(auth.uid).exists())",
+          ".write": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && root.child('rooms').child($roomCode).child('meta/hostId').val() === auth.uid && (!newData.exists() || (!root.child('rooms').child($roomCode).child('meta/isClosed').val() && root.child('rooms').child($roomCode).child('meta/expiresAt').val() > now && newData.child('updatedBy').val() === auth.uid && newData.child('serverTime').val() === now && newData.child('revision').isNumber() && newData.child('revision').val() >= 0 && (!data.exists() || newData.child('revision').val() >= data.child('revision').val())))",
+          ".validate": "newData.hasChildren(['action', 'isPlaying', 'position', 'volume', 'serverTime', 'revision', 'updatedBy']) && newData.child('action').isString() && newData.child('action').val().length > 0 && newData.child('action').val().length <= 32 && newData.child('isPlaying').isBoolean() && newData.child('position').isNumber() && newData.child('position').val() >= 0 && newData.child('volume').isNumber() && newData.child('volume').val() >= 0 && newData.child('volume').val() <= 1 && newData.child('serverTime').isNumber() && newData.child('revision').isNumber() && newData.child('updatedBy').isString() && (!newData.child('trackId').exists() || (newData.child('trackId').isString() && newData.child('trackId').val().length > 0 && newData.child('trackId').val().length <= 256)) && (!newData.child('queueTitle').exists() || (newData.child('queueTitle').isString() && newData.child('queueTitle').val().length <= 200))",
+          "action": {},
+          "trackId": {},
+          "trackInfo": {
+            ".validate": "newData.hasChildren(['id', 'title', 'artist', 'duration']) && newData.child('id').isString() && newData.child('id').val().length > 0 && newData.child('id').val().length <= 256 && newData.child('title').isString() && newData.child('title').val().length <= 500 && newData.child('artist').isString() && newData.child('artist').val().length <= 500 && newData.child('duration').isNumber() && newData.child('duration').val() >= 0 && (!newData.child('album').exists() || (newData.child('album').isString() && newData.child('album').val().length <= 500)) && (!newData.child('thumbnail').exists() || (newData.child('thumbnail').isString() && newData.child('thumbnail').val().length <= 2048)) && (!newData.child('suggestedBy').exists() || (newData.child('suggestedBy').isString() && newData.child('suggestedBy').val().length <= 40))",
+            "id": {},
+            "title": {},
+            "artist": {},
+            "album": {},
+            "duration": {},
+            "thumbnail": {},
+            "suggestedBy": {},
+            "$other": {
+              ".validate": false
+            }
+          },
+          "position": {},
+          "isPlaying": {},
+          "queue": {
+            "$index": {
+              ".validate": "$index.matches(/^(0|[1-9][0-9]{0,3})$/) && newData.hasChildren(['id', 'title', 'artist', 'duration']) && newData.child('id').isString() && newData.child('id').val().length > 0 && newData.child('id').val().length <= 256 && newData.child('title').isString() && newData.child('title').val().length <= 500 && newData.child('artist').isString() && newData.child('artist').val().length <= 500 && newData.child('duration').isNumber() && newData.child('duration').val() >= 0 && (!newData.child('album').exists() || (newData.child('album').isString() && newData.child('album').val().length <= 500)) && (!newData.child('thumbnail').exists() || (newData.child('thumbnail').isString() && newData.child('thumbnail').val().length <= 2048)) && (!newData.child('suggestedBy').exists() || (newData.child('suggestedBy').isString() && newData.child('suggestedBy').val().length <= 40))",
+              "id": {},
+              "title": {},
+              "artist": {},
+              "album": {},
+              "duration": {},
+              "thumbnail": {},
+              "suggestedBy": {},
+              "$other": {
+                ".validate": false
+              }
+            }
+          },
+          "queueTitle": {},
+          "volume": {},
+          "serverTime": {},
+          "revision": {},
+          "updatedBy": {},
+          "$other": {
+            ".validate": false
+          }
+        },
+        "buffering": {
+          ".read": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && (root.child('rooms').child($roomCode).child('meta/hostId').val() === auth.uid || root.child('rooms').child($roomCode).child('users').child(auth.uid).exists())",
+          ".write": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && !newData.exists() && root.child('rooms').child($roomCode).child('meta/hostId').val() === auth.uid",
+          "$uid": {
+            ".write": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && (($uid === auth.uid && root.child('rooms').child($roomCode).child('users').child(auth.uid).exists() && (!newData.exists() || (!root.child('rooms').child($roomCode).child('meta/isClosed').val() && newData.child('readyAt').val() === now))) || (root.child('rooms').child($roomCode).child('meta/hostId').val() === auth.uid && !newData.exists()))",
+            ".validate": "$uid.length > 0 && $uid.length <= 128 && newData.hasChildren(['trackId', 'readyAt']) && newData.child('trackId').isString() && newData.child('trackId').val().length > 0 && newData.child('trackId').val().length <= 256 && newData.child('readyAt').isNumber()",
+            "trackId": {},
+            "readyAt": {},
+            "$other": {
+              ".validate": false
+            }
+          }
+        },
+        "bufferSignal": {
+          ".read": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && (root.child('rooms').child($roomCode).child('meta/hostId').val() === auth.uid || root.child('rooms').child($roomCode).child('users').child(auth.uid).exists())",
+          ".write": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && root.child('rooms').child($roomCode).child('meta/hostId').val() === auth.uid && (!newData.exists() || (!root.child('rooms').child($roomCode).child('meta/isClosed').val() && newData.child('completedAt').val() === now))",
+          ".validate": "newData.hasChildren(['trackId', 'completedAt']) && newData.child('trackId').isString() && newData.child('trackId').val().length > 0 && newData.child('trackId').val().length <= 256 && newData.child('completedAt').isNumber()",
+          "trackId": {},
+          "completedAt": {},
+          "$other": {
+            ".validate": false
+          }
+        },
+        "suggestions": {
+          ".read": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && (root.child('rooms').child($roomCode).child('meta/hostId').val() === auth.uid || root.child('rooms').child($roomCode).child('users').child(auth.uid).exists())",
+          ".write": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && !newData.exists() && root.child('rooms').child($roomCode).child('meta/hostId').val() === auth.uid",
+          "$suggestionId": {
+            ".write": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && ((root.child('rooms').child($roomCode).child('meta/hostId').val() === auth.uid) || (!data.exists() && newData.exists() && root.child('rooms').child($roomCode).child('users').child(auth.uid).exists() && !root.child('rooms').child($roomCode).child('blocked').child(auth.uid).exists() && !root.child('rooms').child($roomCode).child('meta/isClosed').val() && root.child('rooms').child($roomCode).child('meta/expiresAt').val() > now && newData.child('fromUserId').val() === auth.uid && newData.child('fromUsername').val() === root.child('rooms').child($roomCode).child('users').child(auth.uid).child('username').val() && newData.child('status').val() === 'pending' && newData.child('createdAt').val() === now && !newData.child('reason').exists()))",
+            ".validate": "$suggestionId.length > 0 && $suggestionId.length <= 64 && newData.hasChildren(['suggestionId', 'fromUserId', 'fromUsername', 'trackInfo', 'status', 'createdAt']) && newData.child('suggestionId').val() === $suggestionId && newData.child('fromUserId').isString() && newData.child('fromUserId').val().length > 0 && newData.child('fromUserId').val().length <= 128 && newData.child('fromUsername').isString() && newData.child('fromUsername').val().length > 0 && newData.child('fromUsername').val().length <= 40 && (newData.child('status').val() === 'pending' || newData.child('status').val() === 'approved' || newData.child('status').val() === 'rejected') && newData.child('createdAt').isNumber() && (!newData.child('reason').exists() || (newData.child('reason').isString() && newData.child('reason').val().length <= 200))",
+            "suggestionId": {},
+            "fromUserId": {},
+            "fromUsername": {},
+            "status": {},
+            "reason": {},
+            "createdAt": {},
+            "trackInfo": {
+              ".validate": "newData.hasChildren(['id', 'title', 'artist', 'duration']) && newData.child('id').isString() && newData.child('id').val().length > 0 && newData.child('id').val().length <= 256 && newData.child('title').isString() && newData.child('title').val().length <= 500 && newData.child('artist').isString() && newData.child('artist').val().length <= 500 && newData.child('duration').isNumber() && newData.child('duration').val() >= 0 && (!newData.child('album').exists() || (newData.child('album').isString() && newData.child('album').val().length <= 500)) && (!newData.child('thumbnail').exists() || (newData.child('thumbnail').isString() && newData.child('thumbnail').val().length <= 2048)) && (!newData.child('suggestedBy').exists() || (newData.child('suggestedBy').isString() && newData.child('suggestedBy').val().length <= 40))",
+              "id": {},
+              "title": {},
+              "artist": {},
+              "album": {},
+              "duration": {},
+              "thumbnail": {},
+              "suggestedBy": {},
+              "$other": {
+                ".validate": false
+              }
+            },
+            "$other": {
+              ".validate": false
+            }
+          }
+        },
+        "blocked": {
+          ".read": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && root.child('rooms').child($roomCode).child('meta/hostId').val() === auth.uid",
+          ".write": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && !newData.exists() && root.child('rooms').child($roomCode).child('meta/hostId').val() === auth.uid",
+          "$uid": {
+            ".read": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && ($uid === auth.uid || root.child('rooms').child($roomCode).child('meta/hostId').val() === auth.uid)",
+            ".write": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && root.child('rooms').child($roomCode).child('meta/hostId').val() === auth.uid && (!newData.exists() || newData.child('blockedAt').val() === now)",
+            ".validate": "$uid.length > 0 && $uid.length <= 128 && newData.hasChildren(['userId', 'blockedAt']) && newData.child('userId').val() === $uid && newData.child('blockedAt').isNumber()",
+            "userId": {},
+            "blockedAt": {},
+            "$other": {
+              ".validate": false
+            }
+          }
+        },
+        "kicked": {
+          ".read": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && root.child('rooms').child($roomCode).child('meta/hostId').val() === auth.uid",
+          ".write": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && !newData.exists() && root.child('rooms').child($roomCode).child('meta/hostId').val() === auth.uid",
+          "$uid": {
+            ".read": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && ($uid === auth.uid || root.child('rooms').child($roomCode).child('meta/hostId').val() === auth.uid)",
+            ".write": "auth != null && $roomCode.matches(/^[A-Z0-9]{4,10}$/) && ((root.child('rooms').child($roomCode).child('meta/hostId').val() === auth.uid && (!newData.exists() || newData.child('kickedAt').val() === now)) || ($uid === auth.uid && !newData.exists()))",
+            ".validate": "$uid.length > 0 && $uid.length <= 128 && newData.hasChildren(['reason', 'kickedAt']) && newData.child('reason').isString() && newData.child('reason').val().length > 0 && newData.child('reason').val().length <= 200 && newData.child('kickedAt').isNumber()",
+            "reason": {},
+            "kickedAt": {},
+            "$other": {
+              ".validate": false
+            }
+          }
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    }
+  }
+}

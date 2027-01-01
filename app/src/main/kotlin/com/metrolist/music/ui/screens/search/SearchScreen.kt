@@ -41,6 +41,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import android.app.Activity
 import android.content.Intent
 import android.speech.RecognizerIntent
@@ -59,6 +60,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.metrolist.music.ui.theme.SargamEmeraldAccent
+import com.metrolist.music.ui.theme.liquidGlassBar
 import com.metrolist.music.ui.theme.liquidGlassCard
 import com.metrolist.music.ui.theme.pressScaleEffect
 import androidx.lifecycle.Lifecycle
@@ -78,6 +80,7 @@ import com.metrolist.music.constants.SearchSourceKey
 import com.metrolist.music.db.entities.SearchHistory
 import com.metrolist.music.playback.queues.YouTubeQueue
 import com.metrolist.music.ui.component.HideOnScrollFAB
+import com.metrolist.music.ui.screens.Screens
 import com.metrolist.music.utils.SearchRoutes
 import com.metrolist.music.utils.rememberEnumPreference
 import com.metrolist.music.utils.rememberPreference
@@ -202,16 +205,36 @@ fun SearchScreen(
 
     val onSearchFromSuggestion: (String) -> Unit = { searchQuery -> handleSearch(searchQuery) }
 
+    val navigateBack: () -> Unit = {
+        if (!navController.navigateUp()) {
+            navController.navigate(Screens.Home.route) {
+                popUpTo(navController.graph.startDestinationId) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
+
+    val isDark = pureBlack || MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val accentColor = if (isDark) SargamEmeraldAccent else MaterialTheme.colorScheme.primary
+
     Scaffold(
         topBar = {
             TopAppBar(
+                modifier = Modifier.liquidGlassBar(isDark = isDark),
                 title = {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(end = 12.dp)
-                            .liquidGlassCard(shape = RoundedCornerShape(28.dp), elevation = 4.dp)
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                            .liquidGlassCard(
+                                shape = RoundedCornerShape(28.dp),
+                                elevation = 0.dp,
+                                isDark = isDark,
+                            )
+                            .padding(horizontal = 14.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         BasicTextField(
@@ -294,7 +317,7 @@ fun SearchScreen(
                                 ) {
                                     Icon(
                                         painter = painterResource(R.drawable.close),
-                                        contentDescription = null,
+                                        contentDescription = stringResource(R.string.clear),
                                         tint = MaterialTheme.colorScheme.onSurface,
                                     )
                                 }
@@ -323,8 +346,13 @@ fun SearchScreen(
                                                 SearchSource.ONLINE -> R.drawable.language
                                             },
                                         ),
-                                    contentDescription = null,
-                                    tint = SargamEmeraldAccent,
+                                    contentDescription = stringResource(
+                                        when (searchSource) {
+                                            SearchSource.LOCAL -> R.string.search_library
+                                            SearchSource.ONLINE -> R.string.search_yt_music
+                                        },
+                                    ),
+                                    tint = accentColor,
                                 )
                             }
                         }
@@ -333,7 +361,7 @@ fun SearchScreen(
                 navigationIcon = {
                     val backInteractionSource = remember { MutableInteractionSource() }
                     IconButton(
-                        onClick = { navController.navigateUp() },
+                        onClick = navigateBack,
                         interactionSource = backInteractionSource,
                         modifier = Modifier.pressScaleEffect(
                             targetScale = 0.92f,
@@ -349,11 +377,12 @@ fun SearchScreen(
                 },
                 colors =
                     TopAppBarDefaults.topAppBarColors(
-                        containerColor = if (pureBlack) Color.Black else MaterialTheme.colorScheme.surfaceContainer,
+                        containerColor = Color.Transparent,
+                        scrolledContainerColor = Color.Transparent,
                     ),
             )
         },
-        containerColor = if (pureBlack) Color.Black else MaterialTheme.colorScheme.background,
+        containerColor = Color.Transparent,
     ) { paddingValues ->
         Box(
             modifier =
@@ -365,7 +394,7 @@ fun SearchScreen(
                 SearchSource.LOCAL -> {
                     LocalSearchScreen(
                         query = query.text,
-                        onDismiss = { navController.navigateUp() },
+                        onDismiss = navigateBack,
                         pureBlack = pureBlack,
                     )
                 }

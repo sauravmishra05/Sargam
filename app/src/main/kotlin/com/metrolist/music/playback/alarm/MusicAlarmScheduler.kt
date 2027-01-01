@@ -6,17 +6,19 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import com.metrolist.music.playback.MusicService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Calendar
 
 object MusicAlarmScheduler {
-    fun scheduleFromPreferences(context: Context) {
-        val alarms = MusicAlarmStore.loadBlocking(context)
+    suspend fun scheduleFromPreferences(context: Context) {
+        val alarms = MusicAlarmStore.load(context)
         scheduleAll(context, alarms)
     }
 
-    fun scheduleAll(context: Context, alarms: List<MusicAlarmEntry>) {
-        val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
-        val knownAlarmIds = (MusicAlarmStore.loadBlocking(context).map { it.id } + alarms.map { it.id }).distinct()
+    suspend fun scheduleAll(context: Context, alarms: List<MusicAlarmEntry>) = withContext(Dispatchers.IO) {
+        val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return@withContext
+        val knownAlarmIds = (MusicAlarmStore.load(context).map { it.id } + alarms.map { it.id }).distinct()
         knownAlarmIds.forEach { alarmId ->
             cancel(context, alarmId)
         }
@@ -35,7 +37,7 @@ object MusicAlarmScheduler {
                 alarm.copy(nextTriggerAt = triggerAtMillis)
             }
         }
-        MusicAlarmStore.saveBlocking(context, updated)
+        MusicAlarmStore.save(context, updated)
     }
 
     fun cancel(context: Context, alarmId: String) {

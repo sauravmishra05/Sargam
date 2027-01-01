@@ -76,7 +76,6 @@ import io.ktor.client.statement.bodyAsText
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -1694,7 +1693,8 @@ object YouTube {
                 ?.tabRenderer
                 ?.content
                 ?.sectionListRenderer
-                ?.contents!!
+                ?.contents
+                .orEmpty()
                 .mapNotNull(MoodAndGenres.Companion::fromSectionListRendererContent)
         }
 
@@ -2001,8 +2001,12 @@ object YouTube {
                         continuation = continuation,
                     ).body<BrowseResponse>()
 
-            val sections = mutableListOf<ChartsPage.ChartSection>()
+            parseChartsResponse(response)
+        }
 
+    internal fun parseChartsResponse(response: BrowseResponse): ChartsPage {
+        val sections = mutableListOf<ChartsPage.ChartSection>()
+        val sectionContents =
             response.contents
                 ?.singleColumnBrowseResultsRenderer
                 ?.tabs
@@ -2011,86 +2015,89 @@ object YouTube {
                 ?.content
                 ?.sectionListRenderer
                 ?.contents
-                ?.forEach { content ->
+                ?: response.continuationContents
+                    ?.sectionListContinuation
+                    ?.contents
 
-                    content.musicCarouselShelfRenderer?.let { renderer ->
-                        val title =
-                            renderer.header
-                                ?.musicCarouselShelfBasicHeaderRenderer
-                                ?.title
-                                ?.runs
-                                ?.firstOrNull()
-                                ?.text
-                                ?: return@forEach
+        sectionContents?.forEach { content ->
+            content.musicCarouselShelfRenderer?.let { renderer ->
+                val title =
+                    renderer.header
+                        ?.musicCarouselShelfBasicHeaderRenderer
+                        ?.title
+                        ?.runs
+                        ?.firstOrNull()
+                        ?.text
+                        ?: return@forEach
 
-                        val items =
-                            renderer.contents
-                                .mapNotNull { item ->
-                                    when {
-                                        item.musicResponsiveListItemRenderer != null -> {
-                                            convertToChartItem(item.musicResponsiveListItemRenderer)
-                                        }
+                val items =
+                    renderer.contents
+                        .mapNotNull { item ->
+                            when {
+                                item.musicResponsiveListItemRenderer != null -> {
+                                    convertToChartItem(item.musicResponsiveListItemRenderer)
+                                }
 
-                                        item.musicTwoRowItemRenderer != null -> {
-                                            convertMusicTwoRowItem(item.musicTwoRowItemRenderer)
-                                        }
+                                item.musicTwoRowItemRenderer != null -> {
+                                    convertMusicTwoRowItem(item.musicTwoRowItemRenderer)
+                                }
 
-                                        else -> {
-                                            null
-                                        }
-                                    }
-                                }.filterNotNull()
-
-                        if (items.isNotEmpty()) {
-                            sections.add(
-                                ChartsPage.ChartSection(
-                                    title = title,
-                                    items = items,
-                                    chartType = determineChartType(title),
-                                ),
-                            )
+                                else -> {
+                                    null
+                                }
+                            }
                         }
-                    }
 
-                    content.gridRenderer?.let { renderer ->
-                        val title =
-                            renderer.header
-                                ?.gridHeaderRenderer
-                                ?.title
-                                ?.runs
-                                ?.firstOrNull()
-                                ?.text
-                                ?: return@let
-
-                        val items =
-                            renderer.items
-                                .mapNotNull { item ->
-                                    item.musicTwoRowItemRenderer?.let { renderer ->
-                                        convertMusicTwoRowItem(renderer)
-                                    }
-                                }.filterNotNull()
-
-                        if (items.isNotEmpty()) {
-                            sections.add(
-                                ChartsPage.ChartSection(
-                                    title = title,
-                                    items = items,
-                                    chartType = ChartsPage.ChartType.NEW_RELEASES,
-                                ),
-                            )
-                        }
-                    }
+                if (items.isNotEmpty()) {
+                    sections.add(
+                        ChartsPage.ChartSection(
+                            title = title,
+                            items = items,
+                            chartType = determineChartType(title),
+                        ),
+                    )
                 }
+            }
 
-            ChartsPage(
-                sections = sections,
-                continuation =
-                    response.continuationContents
-                        ?.sectionListContinuation
-                        ?.continuations
-                        ?.getContinuation(),
-            )
+            content.gridRenderer?.let { renderer ->
+                val title =
+                    renderer.header
+                        ?.gridHeaderRenderer
+                        ?.title
+                        ?.runs
+                        ?.firstOrNull()
+                        ?.text
+                        ?: return@let
+
+                val items =
+                    renderer.items
+                        .mapNotNull { item ->
+                            item.musicTwoRowItemRenderer?.let { twoRowRenderer ->
+                                convertMusicTwoRowItem(twoRowRenderer)
+                            }
+                        }
+
+                if (items.isNotEmpty()) {
+                    sections.add(
+                        ChartsPage.ChartSection(
+                            title = title,
+                            items = items,
+                            chartType = ChartsPage.ChartType.NEW_RELEASES,
+                        ),
+                    )
+                }
+            }
         }
+
+        return ChartsPage(
+            sections = sections,
+            continuation =
+                response.continuationContents
+                    ?.sectionListContinuation
+                    ?.continuations
+                    ?.getContinuation(),
+        )
+    }
 
     private fun determineChartType(title: String): ChartsPage.ChartType =
         when {
@@ -2119,7 +2126,7 @@ object YouTube {
                     val title = titleRun.text.takeIf { it.isNotBlank() } ?: return null
 
                     val artists = PageHelper.extractArtists(secondColumn.runs)
-                    
+
                     if (artists.isEmpty()) {
                         Timber.w("convertMusicResponsiveListItemRenderer: Song '$title' (id=${renderer.videoId}) has EMPTY artists list")
                     }
@@ -2150,12 +2157,74 @@ object YouTube {
                     )
                 }
 
+                renderer.isArtist -> {
+                    val browseId = renderer.navigationEndpoint?.browseEndpoint?.browseId ?: return null
+                    val title = renderer.flexColumns
+                        .firstOrNull()
+                        ?.musicResponsiveListItemFlexColumnRenderer
+                        ?.text
+                        ?.runs
+                        ?.firstOrNull()
+                        ?.text
+                        ?.takeIf { it.isNotBlank() } ?: return null
+                    ArtistItem(
+                        id = browseId,
+                        title = title,
+                        thumbnail = renderer.thumbnail?.getThumbnailUrl() ?: return null,
+                        shuffleEndpoint = renderer.menu?.menuRenderer?.items?.find {
+                            it.menuNavigationItemRenderer?.icon?.iconType == "MUSIC_SHUFFLE"
+                        }?.menuNavigationItemRenderer?.navigationEndpoint?.watchPlaylistEndpoint,
+                        radioEndpoint = renderer.menu?.menuRenderer?.items?.find {
+                            it.menuNavigationItemRenderer?.icon?.iconType == "MIX"
+                        }?.menuNavigationItemRenderer?.navigationEndpoint?.watchPlaylistEndpoint,
+                    )
+                }
+
+                renderer.isPlaylist -> {
+                    val playlistId = renderer.navigationEndpoint?.browseEndpoint?.browseId?.removePrefix("VL") ?: return null
+                    val title = renderer.flexColumns
+                        .firstOrNull()
+                        ?.musicResponsiveListItemFlexColumnRenderer
+                        ?.text
+                        ?.runs
+                        ?.firstOrNull()
+                        ?.text
+                        ?.takeIf { it.isNotBlank() } ?: return null
+                    val authorRun = renderer.flexColumns
+                        .getOrNull(1)
+                        ?.musicResponsiveListItemFlexColumnRenderer
+                        ?.text
+                        ?.runs
+                        ?.firstOrNull()
+                    PlaylistItem(
+                        id = playlistId,
+                        title = title,
+                        author = authorRun?.let {
+                            Artist(
+                                name = it.text,
+                                id = it.navigationEndpoint?.browseEndpoint?.browseId,
+                            )
+                        },
+                        songCountText = null,
+                        thumbnail = renderer.thumbnail?.getThumbnailUrl() ?: return null,
+                        playEndpoint = renderer.overlay?.musicItemThumbnailOverlayRenderer?.content
+                            ?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchPlaylistEndpoint,
+                        shuffleEndpoint = renderer.menu?.menuRenderer?.items?.find {
+                            it.menuNavigationItemRenderer?.icon?.iconType == "MUSIC_SHUFFLE"
+                        }?.menuNavigationItemRenderer?.navigationEndpoint?.watchPlaylistEndpoint,
+                        radioEndpoint = renderer.menu?.menuRenderer?.items?.find {
+                            it.menuNavigationItemRenderer?.icon?.iconType == "MIX"
+                        }?.menuNavigationItemRenderer?.navigationEndpoint?.watchPlaylistEndpoint,
+                    )
+                }
+
                 else -> {
-                    null
+                    LibraryPage.fromMusicResponsiveListItemRenderer(renderer)
+                        ?: RelatedPage.fromMusicResponsiveListItemRenderer(renderer)
                 }
             }
         } catch (e: Exception) {
-            println("Error converting chart item: ${e.message}\n${Json.encodeToString(renderer)}")
+            Timber.w(e, "Error converting chart item")
             null
         }
     }
@@ -2168,11 +2237,11 @@ object YouTube {
                     val title = renderer.title.runs?.firstOrNull()?.text ?: return null
                     val artists = PageHelper.extractArtists(subtitle)
                     val videoId = renderer.navigationEndpoint.watchEndpoint?.videoId ?: return null
-                    
+
                     if (artists.isEmpty()) {
                         Timber.w("convertMusicTwoRowItem: Song '$title' (id=$videoId) has EMPTY artists list from ${subtitle.size} subtitle runs")
                     }
-                    
+
                     SongItem(
                         id = videoId,
                         title = title,
@@ -2221,12 +2290,50 @@ object YouTube {
                     )
                 }
 
+                renderer.isPlaylist -> {
+                    PlaylistItem(
+                        id = renderer.navigationEndpoint.browseEndpoint?.browseId?.removePrefix("VL") ?: return null,
+                        title = renderer.title.runs?.firstOrNull()?.text ?: return null,
+                        author = renderer.subtitle?.runs?.firstOrNull()?.let {
+                            Artist(name = it.text, id = it.navigationEndpoint?.browseEndpoint?.browseId)
+                        },
+                        songCountText = null,
+                        thumbnail = renderer.thumbnailRenderer.getThumbnailUrl() ?: return null,
+                        playEndpoint = renderer.thumbnailOverlay
+                            ?.musicItemThumbnailOverlayRenderer
+                            ?.content
+                            ?.musicPlayButtonRenderer
+                            ?.playNavigationEndpoint
+                            ?.watchPlaylistEndpoint,
+                        shuffleEndpoint = renderer.menu?.menuRenderer?.items?.find {
+                            it.menuNavigationItemRenderer?.icon?.iconType == "MUSIC_SHUFFLE"
+                        }?.menuNavigationItemRenderer?.navigationEndpoint?.watchPlaylistEndpoint,
+                        radioEndpoint = renderer.menu?.menuRenderer?.items?.find {
+                            it.menuNavigationItemRenderer?.icon?.iconType == "MIX"
+                        }?.menuNavigationItemRenderer?.navigationEndpoint?.watchPlaylistEndpoint,
+                    )
+                }
+
+                renderer.isArtist -> {
+                    ArtistItem(
+                        id = renderer.navigationEndpoint.browseEndpoint?.browseId ?: return null,
+                        title = renderer.title.runs?.firstOrNull()?.text ?: return null,
+                        thumbnail = renderer.thumbnailRenderer.getThumbnailUrl() ?: return null,
+                        shuffleEndpoint = renderer.menu?.menuRenderer?.items?.find {
+                            it.menuNavigationItemRenderer?.icon?.iconType == "MUSIC_SHUFFLE"
+                        }?.menuNavigationItemRenderer?.navigationEndpoint?.watchPlaylistEndpoint,
+                        radioEndpoint = renderer.menu?.menuRenderer?.items?.find {
+                            it.menuNavigationItemRenderer?.icon?.iconType == "MIX"
+                        }?.menuNavigationItemRenderer?.navigationEndpoint?.watchPlaylistEndpoint,
+                    )
+                }
+
                 else -> {
                     null
                 }
             }
         } catch (e: Exception) {
-            println("Error converting two row item: ${e.message}\n${Json.encodeToString(renderer)}")
+            Timber.w(e, "Error converting two row chart item")
             null
         }
     }
@@ -3007,10 +3114,8 @@ object YouTube {
         innerTube.moveSongPlaylist(WEB_REMIX, playlistId, setVideoId, successorSetVideoId)
     }
 
-    fun createPlaylist(title: String) =
-        runBlocking {
-            innerTube.createPlaylist(WEB_REMIX, title).body<CreatePlaylistResponse>().playlistId
-        }
+    suspend fun createPlaylist(title: String): String =
+        innerTube.createPlaylist(WEB_REMIX, title).body<CreatePlaylistResponse>().playlistId
 
     suspend fun renamePlaylist(
         playlistId: String,

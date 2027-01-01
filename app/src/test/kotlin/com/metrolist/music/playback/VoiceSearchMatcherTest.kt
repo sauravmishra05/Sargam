@@ -146,4 +146,44 @@ class VoiceSearchMatcherTest {
         assertTrue(ranked.none { it.song.title == "New Online Song" })
         assertEquals("Bohemian Rhapsody", ranked.first().song.title)
     }
+
+    @Test
+    fun `findBestOrFallback handles exact match, artist fallback, album fallback, first candidate, and empty`() {
+        assertNull(VoiceSearchMatcher.findBestOrFallback("Bohemian Rhapsody", emptyList()))
+        assertNull(VoiceSearchMatcher.findBestOrFallback("   ", listOf(song("Bohemian Rhapsody", "Queen"))))
+
+        val queenA = song("Radio Ga Ga", "Queen")
+        val queenB = song("Another One Bites The Dust", "Queen")
+        val beatles = song("Yesterday", "Beatles")
+
+        assertEquals(
+            "Radio Ga Ga",
+            VoiceSearchMatcher.findBestOrFallback("Queen", listOf(beatles, queenA, queenB))?.title,
+        )
+
+        val albumSong = Song(
+            song = SongEntity(
+                id = "dark_side_track",
+                title = "Time",
+                duration = 400,
+                albumName = "Dark Side",
+            ),
+            artists = listOf(ArtistEntity(id = "pf", name = "Pink Floyd")),
+            album = com.metrolist.music.db.entities.AlbumEntity(
+                id = "dsotm",
+                title = "Dark Side",
+                songCount = 1,
+                duration = 400,
+            ),
+        )
+        assertEquals(
+            "Time",
+            VoiceSearchMatcher.findBestOrFallback("Dark Side", listOf(beatles, albumSong))?.title,
+        )
+
+        assertEquals(
+            "Yesterday",
+            VoiceSearchMatcher.findBestOrFallback("Something Else Entirely", listOf(beatles, queenA))?.title,
+        )
+    }
 }

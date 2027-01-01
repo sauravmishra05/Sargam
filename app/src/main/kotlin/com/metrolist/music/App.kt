@@ -26,16 +26,29 @@ import com.metrolist.innertube.models.YouTubeLocale
 import com.metrolist.kugou.KuGou
 import com.metrolist.lastfm.LastFM
 import com.metrolist.music.BuildConfig
+import com.metrolist.music.auth.UserSessionDataManager
 import com.metrolist.music.constants.*
 import com.metrolist.music.di.ApplicationScope
 import com.metrolist.music.extensions.toEnum
 import com.metrolist.music.extensions.toInetSocketAddress
+import com.metrolist.music.listentogether.ListenTogetherClient
+import com.metrolist.music.listentogether.ListenTogetherManager
+import com.metrolist.music.startup.StartupCoordinator
+import com.metrolist.music.startup.StartupState
+import com.metrolist.music.sync.CloudSyncManager
 import com.metrolist.music.utils.CrashHandler
+import com.metrolist.music.utils.SensitivePreferences
+import com.metrolist.music.utils.UpdateCheckScheduler
 import com.metrolist.music.utils.YTPlayerUtils
 import com.metrolist.music.utils.cipher.CipherDeobfuscator
 import com.metrolist.music.utils.dataStore
+import com.metrolist.music.utils.getSensitive
 import com.metrolist.music.utils.safeDataStoreEdit
 import com.metrolist.music.utils.reportException
+import com.metrolist.music.utils.setSensitive
+import com.metrolist.music.widget.MetrolistWidgetManager
+import com.metrolist.music.widget.MusicRecognizerWidgetReceiver
+import com.metrolist.music.widget.PlaylistWidgetManager
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,7 +57,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
 import timber.log.Timber
@@ -63,6 +75,24 @@ class App :
     @Inject
     @ApplicationScope
     lateinit var applicationScope: CoroutineScope
+
+    @Inject
+    lateinit var cloudSyncManager: CloudSyncManager
+
+    @Inject
+    lateinit var userSessionDataManager: UserSessionDataManager
+
+    @Inject
+    lateinit var playlistWidgetManager: PlaylistWidgetManager
+
+    @Inject
+    lateinit var metrolistWidgetManager: MetrolistWidgetManager
+
+    @Inject
+    lateinit var listenTogetherManager: ListenTogetherManager
+
+    @Inject
+    lateinit var startupCoordinator: StartupCoordinator
 
     override fun onCreate() {
         super.onCreate()
@@ -86,18 +116,57 @@ class App :
             Timber.plant(Timber.DebugTree())
         }
 
+        userSessionDataManager.registerOnSessionDataMutated {
+            cloudSyncManager.notifyLocalChange()
+        }
+        userSessionDataManager.registerWidgetRefreshHandler { activeUid ->
+            metrolistWidgetManager.onSessionChanged(activeUid)
+            MusicRecognizerWidgetReceiver.resetWidgetState(this@App)
+        }
+
+        // Kick off non-blocking single-flight startup recovery, session restoration, and UID workspace init.
+        // Never block App.onCreate() on the main thread with runBlocking.
+        startupCoordinator.start()
+
         // Initialize cipher deobfuscator for WEB_REMIX streaming on background I/O dispatcher
         applicationScope.launch(Dispatchers.IO) {
             CipherDeobfuscator.initialize(this@App)
         }
 
-        // Pre-read Coil cache size on background to avoid runBlocking in newImageLoader
+        // Wait for startup coordinator before attaching auth observers, Cloud Sync, widgets, or DataStore readers.
         applicationScope.launch(Dispatchers.IO) {
-            cachedCoilCacheSize = dataStore.data.map { it[MaxImageCacheSizeKey] ?: 512 }.first()
-        }
+            val startupResult = startupCoordinator.awaitReady()
+            if (startupResult !is StartupState.Ready) {
+                Timber.tag("AppStartup").e("Startup halted before workspace init: %s", startupResult)
+                return@launch
+            }
 
-        // Initialize settings on background I/O dispatcher
-        applicationScope.launch(Dispatchers.IO) {
+            val activeWorkspaceKey = userSessionDataManager.workspaceKey
+            metrolistWidgetManager.onSessionChanged(activeWorkspaceKey)
+            if (activeWorkspaceKey == null) {
+                MusicRecognizerWidgetReceiver.resetWidgetState(this@App)
+            }
+
+            userSessionDataManager.startObservingAuth(applicationScope)
+
+            // Connect Cloud Sync engine to UID-isolated auth / Room / DataStore lifecycle.
+            cloudSyncManager.start(applicationScope)
+
+            // Terminate active Listen Together sessions on sign-out or account switch.
+            launch {
+                var previousUid: String? = userSessionDataManager.isolatedUidValue
+                userSessionDataManager.isolatedUid
+                    .collect { currentUid ->
+                        if (previousUid != null && previousUid != currentUid) {
+                            listenTogetherManager.onAuthenticationExpired("Account signed out")
+                        }
+                        previousUid = currentUid
+                    }
+            }
+
+            // Pre-read Coil cache size on background once workspace DataStore is ready.
+            cachedCoilCacheSize = dataStore.data.map { it[MaxImageCacheSizeKey] ?: 512 }.first()
+
             // Apply settings (incl. YouTube.proxy) FIRST: the cipher/PoToken OkHttpClients are built
             // once and cached, so warming them before the proxy is set would snapshot a null proxy and
             // bypass a configured proxy for the whole session. Warm-up is launched only after this.
@@ -128,6 +197,8 @@ class App :
     }
 
     private suspend fun initializeSettings() {
+        // Idempotently migrate any legacy plaintext credentials to Android Keystore protection.
+        SensitivePreferences.migratePlaintextCredentials(dataStore)
         val settings = dataStore.data.first()
         val locale = Locale.getDefault()
         val languageTag = locale.language
@@ -162,8 +233,8 @@ class App :
         )
 
         if (settings[ProxyEnabledKey] == true) {
-            val username = settings[ProxyUsernameKey].orEmpty()
-            val password = settings[ProxyPasswordKey].orEmpty()
+            val username = settings.getSensitive(ProxyUsernameKey).orEmpty()
+            val password = settings.getSensitive(ProxyPasswordKey).orEmpty()
             val type = settings[ProxyTypeKey].toEnum(defaultValue = Proxy.Type.HTTP)
 
             if (username.isNotEmpty() || password.isNotEmpty()) {
@@ -191,6 +262,7 @@ class App :
         }
 
         YouTube.useLoginForBrowse = settings[UseLoginForBrowse] ?: true
+        YTPlayerUtils.disabledStreamClients = YTPlayerUtils.disabledClientsFromPreferences(settings)
 
         val channel =
             NotificationChannel(
@@ -202,19 +274,28 @@ class App :
             }
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(channel)
+
+        if (BuildConfig.UPDATER_AVAILABLE &&
+            (settings[CheckForUpdatesKey] ?: true) &&
+            (settings[UpdateNotificationsEnabledKey] ?: true)
+        ) {
+            UpdateCheckScheduler.schedulePeriodicCheck(this)
+        } else {
+            UpdateCheckScheduler.cancel(this)
+        }
     }
 
     private fun observeSettingsChanges() {
         applicationScope.launch(Dispatchers.IO) {
             dataStore.data
-                .map { it[VisitorDataKey] }
+                .map { it.getSensitive(VisitorDataKey) }
                 .distinctUntilChanged()
                 .collect { visitorData ->
                     YouTube.visitorData = visitorData?.takeIf { it != "null" }
                         ?: YouTube.visitorData().getOrNull()?.also { newVisitorData ->
                             try {
                                 safeDataStoreEdit { settings ->
-                                    settings[VisitorDataKey] = newVisitorData
+                                    settings.setSensitive(VisitorDataKey, newVisitorData)
                                 }
                             } catch (e: IOException) {
                                 Timber.e(e, "DataStore write failed for visitor data")
@@ -226,7 +307,7 @@ class App :
 
         applicationScope.launch(Dispatchers.IO) {
             dataStore.data
-                .map { it[DataSyncIdKey] }
+                .map { it.getSensitive(DataSyncIdKey) }
                 .distinctUntilChanged()
                 .collect { dataSyncId ->
                     YouTube.dataSyncId =
@@ -240,7 +321,7 @@ class App :
 
         applicationScope.launch(Dispatchers.IO) {
             dataStore.data
-                .map { it[InnerTubeCookieKey] }
+                .map { it.getSensitive(InnerTubeCookieKey) }
                 .distinctUntilChanged()
                 .collect { cookie ->
                     try {
@@ -254,7 +335,7 @@ class App :
 
         applicationScope.launch(Dispatchers.IO) {
             dataStore.data
-                .map { it[LastFMSessionKey] }
+                .map { it.getSensitive(LastFMSessionKey) }
                 .distinctUntilChanged()
                 .collect { session ->
                     try {
@@ -263,6 +344,13 @@ class App :
                         Timber.e("Error while loading last.fm session key. %s", e.message)
                     }
                 }
+        }
+
+        applicationScope.launch(Dispatchers.IO) {
+            dataStore.data
+                .map { YTPlayerUtils.disabledClientsFromPreferences(it) }
+                .distinctUntilChanged()
+                .collect { YTPlayerUtils.disabledStreamClients = it }
         }
 
         applicationScope.launch(Dispatchers.IO) {
@@ -291,6 +379,24 @@ class App :
                                     ?: "en",
                         )
                 }
+        }
+
+        if (BuildConfig.UPDATER_AVAILABLE) {
+            applicationScope.launch(Dispatchers.IO) {
+                dataStore.data
+                    .map { prefs ->
+                        (prefs[CheckForUpdatesKey] ?: true) &&
+                            (prefs[UpdateNotificationsEnabledKey] ?: true)
+                    }
+                    .distinctUntilChanged()
+                    .collect { shouldSchedule ->
+                        if (shouldSchedule) {
+                            UpdateCheckScheduler.schedulePeriodicCheck(this@App)
+                        } else {
+                            UpdateCheckScheduler.cancel(this@App)
+                        }
+                    }
+            }
         }
     }
 
@@ -340,6 +446,11 @@ class App :
                 settings.remove(AccountNameKey)
                 settings.remove(AccountEmailKey)
                 settings.remove(AccountChannelHandleKey)
+                settings.remove(ListenTogetherSessionTokenKey)
+                settings.remove(ListenTogetherRoomCodeKey)
+                settings.remove(ListenTogetherUserIdKey)
+                settings.remove(ListenTogetherIsHostKey)
+                settings.remove(ListenTogetherSessionTimestampKey)
             }
             if (!cleared) {
                 Timber.e("forgetAccount: Failed to clear DataStore preferences — proceeding with in-memory cleanup only")
@@ -350,16 +461,16 @@ class App :
             // Immediately clear YouTube object's auth state
             Timber.d("forgetAccount: Clearing YouTube object auth state")
             Timber.d(
-                "forgetAccount: Before - cookie=${YouTube.cookie?.take(
-                    50,
-                )}, visitorData=${YouTube.visitorData?.take(20)}, dataSyncId=${YouTube.dataSyncId?.take(20)}",
+                "forgetAccount: Before - cookiePresent=%s, visitorDataPresent=%s, dataSyncIdPresent=%s",
+                !YouTube.cookie.isNullOrEmpty(),
+                !YouTube.visitorData.isNullOrEmpty(),
+                !YouTube.dataSyncId.isNullOrEmpty(),
             )
             YouTube.cookie = null
             YouTube.visitorData = null
             YouTube.dataSyncId = null
-            Timber.d(
-                "forgetAccount: After - cookie=${YouTube.cookie}, visitorData=${YouTube.visitorData}, dataSyncId=${YouTube.dataSyncId}",
-            )
+            ListenTogetherClient.getInstance()?.onAuthenticationExpired("Account signed out")
+            Timber.d("forgetAccount: After - cleared in-memory auth state")
 
             // Clear WebView cookies to prevent auto-relogin
             Timber.d("forgetAccount: Clearing WebView CookieManager")

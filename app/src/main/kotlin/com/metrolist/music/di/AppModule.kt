@@ -15,10 +15,14 @@ import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import com.metrolist.music.auth.GoogleAuthRepository
 import com.metrolist.music.constants.MaxSongCacheSizeKey
 import com.metrolist.music.db.InternalDatabase
 import com.metrolist.music.db.MusicDatabase
+import com.metrolist.music.listentogether.FirebaseListenTogetherAuthProvider
+import com.metrolist.music.listentogether.ListenTogetherAuthProvider
 import com.metrolist.music.listentogether.ListenTogetherClient
+import com.metrolist.music.listentogether.ListenTogetherDatabaseUrlProvider
 import com.metrolist.music.listentogether.ListenTogetherManager
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.get
@@ -142,8 +146,8 @@ object AppModule {
     @Singleton
     @Provides
     fun provideDao(
-        database: InternalDatabase,
-    ) = database.dao
+        database: MusicDatabase,
+    ): com.metrolist.music.db.DatabaseDao = database
 
     @Singleton
     @Provides
@@ -154,8 +158,13 @@ object AppModule {
     @Singleton
     @Provides
     fun provideDatabase(
+        @ApplicationContext context: Context,
         internalDatabase: InternalDatabase,
-    ): MusicDatabase = MusicDatabase(internalDatabase)
+    ): MusicDatabase =
+        MusicDatabase(
+            delegate = internalDatabase,
+            reopenFactory = { InternalDatabase.newInternalDatabaseInstance(context) },
+        )
 
     @Singleton
     @Provides
@@ -201,9 +210,22 @@ object AppModule {
 
     @Singleton
     @Provides
+    fun provideListenTogetherAuthProvider(
+        googleAuthRepository: GoogleAuthRepository,
+    ): ListenTogetherAuthProvider = FirebaseListenTogetherAuthProvider(googleAuthRepository)
+
+    @Singleton
+    @Provides
     fun provideListenTogetherClient(
         @ApplicationContext context: Context,
-    ): ListenTogetherClient = ListenTogetherClient(context)
+        authProvider: ListenTogetherAuthProvider,
+        databaseUrlProvider: ListenTogetherDatabaseUrlProvider,
+    ): ListenTogetherClient =
+        ListenTogetherClient(
+            context = context,
+            authProvider = authProvider,
+            databaseUrlProvider = databaseUrlProvider,
+        )
 
     @Singleton
     @Provides

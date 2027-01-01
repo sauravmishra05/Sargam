@@ -52,7 +52,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -131,11 +130,13 @@ import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.ui.component.ActionPromptDialog
 import com.metrolist.music.ui.component.DefaultDialog
 import com.metrolist.music.ui.component.DraggableScrollbar
-import com.metrolist.music.ui.component.EmptyPlaceholder
 import com.metrolist.music.ui.component.ExpandableText
 import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.component.LocalMenuState
 import com.metrolist.music.ui.component.OverlayEditButton
+import com.metrolist.music.ui.component.SargamEmptyState
+import com.metrolist.music.ui.component.SargamTopAppBar
+import com.metrolist.music.ui.component.SargamTopBarIconButton
 import com.metrolist.music.ui.component.SongListItem
 import com.metrolist.music.ui.component.SortHeader
 import com.metrolist.music.ui.component.TextFieldDialog
@@ -338,7 +339,7 @@ fun LocalPlaylistScreen(
                     text =
                         stringResource(
                             R.string.remove_download_playlist_confirm,
-                            playlist?.playlist!!.name,
+                            playlist?.playlist?.name.orEmpty(),
                         ),
                     style = MaterialTheme.typography.bodyLarge,
                     modifier = Modifier.padding(horizontal = 18.dp),
@@ -386,7 +387,7 @@ fun LocalPlaylistScreen(
                     text =
                         stringResource(
                             R.string.delete_playlist_confirm,
-                            playlist?.playlist!!.name,
+                            playlist?.playlist?.name.orEmpty(),
                         ),
                     style = MaterialTheme.typography.bodyLarge,
                     modifier = Modifier.padding(horizontal = 18.dp),
@@ -487,9 +488,9 @@ fun LocalPlaylistScreen(
             playlist?.let { playlist ->
                 if (playlist.songCount == 0 && playlist.playlist.remoteSongCount == 0) {
                     item(key = "empty_placeholder") {
-                        EmptyPlaceholder(
+                        SargamEmptyState(
                             icon = R.drawable.music_note,
-                            text = stringResource(R.string.playlist_is_empty),
+                            title = stringResource(R.string.playlist_is_empty),
                             modifier = Modifier.animateItem(),
                         )
                     }
@@ -736,7 +737,8 @@ fun LocalPlaylistScreen(
             headerItems = 2,
         )
 
-        TopAppBar(
+        SargamTopAppBar(
+            useGlassSurface = inSelectMode || isSearching || showTopBarTitle,
             title = {
                 if (inSelectMode) {
                     Text(pluralStringResource(R.plurals.n_selected, selection.size, selection.size))
@@ -772,14 +774,14 @@ fun LocalPlaylistScreen(
             },
             navigationIcon = {
                 if (inSelectMode) {
-                    IconButton(onClick = onExitSelectionMode) {
+                    SargamTopBarIconButton(onClick = onExitSelectionMode) {
                         Icon(
                             painter = painterResource(R.drawable.close),
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.close),
                         )
                     }
                 } else {
-                    IconButton(
+                    SargamTopBarIconButton(
                         onClick = {
                             if (isSearching) {
                                 isSearching = false
@@ -796,7 +798,7 @@ fun LocalPlaylistScreen(
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.arrow_back),
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.cd_back),
                         )
                     }
                 }
@@ -814,7 +816,7 @@ fun LocalPlaylistScreen(
                             }
                         },
                     )
-                    IconButton(
+                    SargamTopBarIconButton(
                         enabled = selection.isNotEmpty(),
                         onClick = {
                             menuState.show {
@@ -835,17 +837,17 @@ fun LocalPlaylistScreen(
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.more_vert),
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.more_options),
                         )
                     }
                 } else if (!isSearching) {
                     // Only search button remains in TopAppBar
-                    IconButton(
+                    SargamTopBarIconButton(
                         onClick = { isSearching = true },
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.search),
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.search),
                         )
                     }
                 }

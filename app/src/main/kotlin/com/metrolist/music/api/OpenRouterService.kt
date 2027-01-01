@@ -5,15 +5,58 @@
 
 package com.metrolist.music.api
 
+import com.metrolist.music.utils.LogSanitizer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+enum class OpenRouterErrorType {
+    OFFLINE,
+    TIMEOUT,
+    RATE_LIMITED,
+    AUTH_ERROR,
+    HTTP_ERROR,
+    INVALID_RESPONSE,
+}
+
+class OpenRouterException(
+    val errorType: OpenRouterErrorType,
+    val httpCode: Int? = null,
+    val retryAfterSeconds: Long? = null,
+    message: String,
+    cause: Throwable? = null,
+) : Exception(message, cause)
+
+data class AiDjTrackPromptItem(
+    val id: String,
+    val title: String,
+    val artist: String,
+)
 
 internal sealed class JsonNode {
     data class Obj(val map: Map<String, JsonNode>) : JsonNode()
@@ -310,6 +353,167 @@ internal object OpenRouterResponseParser {
             Result.failure(Exception("Content is not a valid JSON array: ${e.message}"))
         }
     }
+
+    fun parseDjChoice(responseBody: String): Result<ParsedChoice> {
+        if (responseBody.isBlank()) {
+            return Result.failure(
+                OpenRouterException(
+                    errorType = OpenRouterErrorType.INVALID_RESPONSE,
+                    message = "Empty response body",
+                ),
+            )
+        }
+
+        return try {
+            val parser = StructuralJsonParser(responseBody)
+            val root = parser.parseValue() as? JsonNode.Obj
+                ?: return Result.failure(
+                    OpenRouterException(
+                        errorType = OpenRouterErrorType.INVALID_RESPONSE,
+                        message = "Response body is not a JSON object",
+                    ),
+                )
+            parser.ensureFinished()
+
+            val choicesArr = root.map["choices"] as? JsonNode.Arr
+                ?: return Result.failure(
+                    OpenRouterException(
+                        errorType = OpenRouterErrorType.INVALID_RESPONSE,
+                        message = "Missing choices in response",
+                    ),
+                )
+
+            if (choicesArr.list.isEmpty()) {
+                return Result.failure(
+                    OpenRouterException(
+                        errorType = OpenRouterErrorType.INVALID_RESPONSE,
+                        message = "Choices array is empty",
+                    ),
+                )
+            }
+
+            val choice0 = choicesArr.list[0] as? JsonNode.Obj
+                ?: return Result.failure(
+                    OpenRouterException(
+                        errorType = OpenRouterErrorType.INVALID_RESPONSE,
+                        message = "First choice is not a JSON object",
+                    ),
+                )
+
+            val finishReason = (choice0.map["finish_reason"] as? JsonNode.Str)?.value
+            val messageObj = choice0.map["message"] as? JsonNode.Obj
+                ?: return Result.failure(
+                    OpenRouterException(
+                        errorType = OpenRouterErrorType.INVALID_RESPONSE,
+                        message = "Missing message in OpenRouter choice response",
+                    ),
+                )
+
+            val contentStr = (messageObj.map["content"] as? JsonNode.Str)?.value
+                ?: return Result.failure(
+                    OpenRouterException(
+                        errorType = OpenRouterErrorType.INVALID_RESPONSE,
+                        message = "Missing content in OpenRouter choice response",
+                    ),
+                )
+
+            Result.success(ParsedChoice(finishReason = finishReason, content = contentStr))
+        } catch (e: Exception) {
+            Result.failure(
+                OpenRouterException(
+                    errorType = OpenRouterErrorType.INVALID_RESPONSE,
+                    message = "Malformed JSON in response",
+                    cause = e,
+                ),
+            )
+        }
+    }
+
+    fun validateDjCommentaries(
+        rawContent: String,
+        expectedIds: Set<String>,
+    ): Result<Map<String, String>> {
+        val stripped =
+            rawContent
+                .trim()
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+
+        val jsonPayload =
+            if (stripped.startsWith("[")) {
+                stripped
+            } else {
+                val startIdx = stripped.indexOf('[')
+                val endIdx = stripped.lastIndexOf(']')
+                if (startIdx >= 0 && endIdx > startIdx) {
+                    stripped.substring(startIdx, endIdx + 1)
+                } else {
+                    stripped
+                }
+            }
+
+        return try {
+            val parser = StructuralJsonParser(jsonPayload)
+            val root = parser.parseValue()
+            parser.ensureFinished()
+
+            val items = root as? JsonNode.Arr
+                ?: return Result.failure(
+                    OpenRouterException(
+                        errorType = OpenRouterErrorType.INVALID_RESPONSE,
+                        message = "AI DJ response is not a JSON array",
+                    ),
+                )
+
+            if (items.list.isEmpty()) {
+                return Result.failure(
+                    OpenRouterException(
+                        errorType = OpenRouterErrorType.INVALID_RESPONSE,
+                        message = "AI DJ response array is empty",
+                    ),
+                )
+            }
+
+            val mapped = linkedMapOf<String, String>()
+            for (element in items.list) {
+                val obj = element as? JsonNode.Obj ?: continue
+                val id =
+                    ((obj.map["id"] ?: obj.map["trackId"]) as? JsonNode.Str)
+                        ?.value
+                        ?.trim()
+                val reason =
+                    ((obj.map["reason"] ?: obj.map["intro"] ?: obj.map["commentary"]) as? JsonNode.Str)
+                        ?.value
+                        ?.replace(Regex("""\s+"""), " ")
+                        ?.trim()
+
+                if (!id.isNullOrBlank() && id in expectedIds && !reason.isNullOrBlank()) {
+                    mapped[id] = reason.take(160)
+                }
+            }
+
+            if (mapped.isEmpty()) {
+                return Result.failure(
+                    OpenRouterException(
+                        errorType = OpenRouterErrorType.INVALID_RESPONSE,
+                        message = "AI DJ response contained no matching library tracks",
+                    ),
+                )
+            }
+
+            Result.success(mapped)
+        } catch (e: Exception) {
+            Result.failure(
+                OpenRouterException(
+                    errorType = OpenRouterErrorType.INVALID_RESPONSE,
+                    message = "Invalid AI DJ JSON response",
+                    cause = e,
+                ),
+            )
+        }
+    }
 }
 
 object OpenRouterService {
@@ -347,6 +551,12 @@ object OpenRouterService {
                 return@withContext Result.failure(Exception("Input text is empty"))
             }
 
+            val resolvedUrl = try {
+                validateAndResolveBaseUrl(baseUrl)
+            } catch (e: IllegalArgumentException) {
+                return@withContext Result.failure(e)
+            }
+
             val lines = text.lines()
             val lineCount = lines.size
 
@@ -380,7 +590,7 @@ object OpenRouterService {
                     }
 
                     val request = Request.Builder()
-                        .url(baseUrl.ifBlank { "https://openrouter.ai/api/v1/chat/completions" })
+                        .url(resolvedUrl)
                         .addHeader("Authorization", "Bearer ${apiKey.trim()}")
                         .addHeader("Content-Type", "application/json")
                         .addHeader("HTTP-Referer", "https://github.com/MetrolistGroup/Metrolist")
@@ -397,13 +607,14 @@ object OpenRouterService {
                             kotlinx.coroutines.delay(1000L * currentAttempt)
                             continue
                         }
-                        val errorMsg = try {
+                        val rawErrorMsg = try {
                             JSONObject(responseBody ?: "").optJSONObject("error")?.optString("message")
                                 ?: "HTTP ${response.code}: ${response.message}"
                         } catch (_: Exception) {
                             "HTTP ${response.code}: ${response.message}"
                         }
-                        return@withContext Result.failure(Exception(errorMsg))
+                        val safeErrorMsg = sanitizeErrorMessage(rawErrorMsg) ?: "HTTP ${response.code}"
+                        return@withContext Result.failure(Exception(safeErrorMsg))
                     }
 
                     if (responseBody.isNullOrBlank()) {
@@ -427,7 +638,9 @@ object OpenRouterService {
                     }
                 } catch (e: Exception) {
                     if (currentAttempt == maxRetries - 1) {
-                        return@withContext Result.failure(e)
+                        return@withContext Result.failure(
+                            Exception(sanitizeErrorMessage(e.message) ?: "Translation failed", e),
+                        )
                     }
                 }
                 currentAttempt++
@@ -453,6 +666,12 @@ object OpenRouterService {
             return@withContext Result.failure(IllegalArgumentException("OpenRouter API key is blank"))
         }
 
+        val resolvedUrl = try {
+            validateAndResolveBaseUrl(baseUrl)
+        } catch (e: IllegalArgumentException) {
+            return@withContext Result.failure(e)
+        }
+
         val calculatedMaxTokens = maxOf(1000, targetCount * 60).coerceAtMost(4000)
 
         var currentAttempt = 0
@@ -467,14 +686,14 @@ CRITICAL RULES:
 
         while (currentAttempt < maxRetries) {
             try {
-                val escapedSystem = systemPrompt.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
-                val escapedUser = userPrompt.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
-                val modelProp = if (model.isNotBlank()) "\"model\": \"${model.replace("\"", "\\\"")}\"," else ""
+                val escapedSystem = escapeJson(systemPrompt)
+                val escapedUser = escapeJson(userPrompt)
+                val modelProp = if (model.isNotBlank()) "\"model\": \"${escapeJson(model.trim())}\"," else ""
 
                 val jsonBody = """{$modelProp"messages":[{"role":"system","content":"$escapedSystem"},{"role":"user","content":"$escapedUser"}],"temperature":0.5,"max_tokens":$calculatedMaxTokens}"""
 
                 val request = Request.Builder()
-                    .url(baseUrl.ifBlank { "https://openrouter.ai/api/v1/chat/completions" })
+                    .url(resolvedUrl)
                     .addHeader("Authorization", "Bearer ${apiKey.trim()}")
                     .addHeader("Content-Type", "application/json")
                     .addHeader("HTTP-Referer", "https://github.com/MetrolistGroup/Metrolist")
@@ -492,9 +711,10 @@ CRITICAL RULES:
                         continue
                     }
                     val errRegex = Regex(""""message"\s*:\s*"([^"]+)"""")
-                    val errorMsg = errRegex.find(responseBody)?.groupValues?.get(1)
+                    val rawErrorMsg = errRegex.find(responseBody)?.groupValues?.get(1)
                         ?: "HTTP ${response.code}: ${response.message}"
-                    return@withContext Result.failure(Exception(errorMsg))
+                    val safeErrorMsg = sanitizeErrorMessage(rawErrorMsg) ?: "HTTP ${response.code}"
+                    return@withContext Result.failure(Exception(safeErrorMsg))
                 }
 
                 if (responseBody.isBlank()) {
@@ -520,7 +740,9 @@ CRITICAL RULES:
                 }
             } catch (e: Exception) {
                 if (currentAttempt == maxRetries - 1) {
-                    return@withContext Result.failure(e)
+                    return@withContext Result.failure(
+                        Exception(sanitizeErrorMessage(e.message) ?: "Failed to receive AI response", e),
+                    )
                 }
             }
             currentAttempt++
@@ -529,4 +751,307 @@ CRITICAL RULES:
 
         return@withContext Result.failure(Exception("Failed to receive AI response"))
     }
+
+    /**
+     * Generates concise DJ intro commentary for a bounded batch of existing library tracks in ONE
+     * cancellable LLM request. Never fabricates track IDs or uploads audio files.
+     */
+    suspend fun generateAiDjCommentaries(
+        tracks: List<AiDjTrackPromptItem>,
+        apiKey: String,
+        baseUrl: String = "https://openrouter.ai/api/v1/chat/completions",
+        model: String = "google/gemini-2.5-flash-lite",
+        maxRetries: Int = 2,
+        timeoutMs: Long = 20_000L,
+        retryDelayMs: Long = 400L,
+    ): Result<Map<String, String>> =
+        withContext(Dispatchers.IO) {
+            val boundedTracks =
+                tracks
+                    .filter { it.id.isNotBlank() && it.title.isNotBlank() }
+                    .distinctBy { it.id }
+                    .take(15)
+
+            if (boundedTracks.isEmpty()) {
+                return@withContext Result.success(emptyMap())
+            }
+
+            val trimmedKey = apiKey.trim()
+            if (trimmedKey.isEmpty()) {
+                return@withContext Result.failure(
+                    OpenRouterException(
+                        errorType = OpenRouterErrorType.AUTH_ERROR,
+                        message = "OpenRouter API key is blank",
+                    ),
+                )
+            }
+
+            val resolvedUrl = try {
+                validateAndResolveBaseUrl(baseUrl)
+            } catch (e: IllegalArgumentException) {
+                return@withContext Result.failure(
+                    OpenRouterException(
+                        errorType = OpenRouterErrorType.INVALID_RESPONSE,
+                        message = e.message ?: "Invalid AI base URL",
+                        cause = e,
+                    ),
+                )
+            }
+
+            val expectedIds = boundedTracks.mapTo(linkedSetOf()) { it.id }
+            val maxAttempts = maxRetries.coerceIn(1, 3)
+            val effectiveTimeoutMs = timeoutMs.coerceAtLeast(50L)
+            val maxTokens = minOf(900, boundedTracks.size * 70 + 120)
+
+            val trackJsonItems =
+                boundedTracks.joinToString(separator = ",", prefix = "[", postfix = "]") { track ->
+                    val safeTitle = escapeJson(track.title.take(80))
+                    val safeArtist = escapeJson(track.artist.ifBlank { "Unknown Artist" }.take(60))
+                    val safeId = escapeJson(track.id)
+                    """{"id":"$safeId","title":"$safeTitle","artist":"$safeArtist"}"""
+                }
+
+            val systemPrompt =
+                "You are a concise radio DJ. Given a JSON array of tracks (id, title, artist), return ONLY a valid JSON array of objects with 'id' and 'reason' (1 short DJ intro under 15 words per track). Use ONLY the provided ids. No markdown or extra text."
+            val userPrompt = "Tracks:\n$trackJsonItems"
+
+            val modelProp = if (model.isNotBlank()) """"model":"${escapeJson(model.trim())}",""" else ""
+            val jsonBody =
+                """{$modelProp"messages":[{"role":"system","content":"${escapeJson(systemPrompt)}"},{"role":"user","content":"${escapeJson(userPrompt)}"}],"temperature":0.5,"max_tokens":$maxTokens}"""
+
+            var lastFailure: OpenRouterException? = null
+
+            try {
+                return@withContext withTimeout(effectiveTimeoutMs) {
+                    var attempt = 0
+                    while (attempt < maxAttempts) {
+                        val request =
+                            Request.Builder()
+                                .url(resolvedUrl)
+                                .addHeader("Authorization", "Bearer $trimmedKey")
+                                .addHeader("Content-Type", "application/json")
+                                .addHeader("HTTP-Referer", "https://github.com/MetrolistGroup/Metrolist")
+                                .addHeader("X-Title", "Sargam")
+                                .post(jsonBody.toRequestBody(JSON))
+                                .build()
+
+                        try {
+                            executeCancellable(client.newCall(request)).use { response ->
+                                val responseBody = response.body?.string().orEmpty()
+                                val code = response.code
+
+                                if (!response.isSuccessful) {
+                                    val cleanMessage = extractSafeHttpErrorMessage(code, response.message, responseBody)
+                                    val errorType =
+                                        when (code) {
+                                            429 -> OpenRouterErrorType.RATE_LIMITED
+                                            401, 403 -> OpenRouterErrorType.AUTH_ERROR
+                                            else -> OpenRouterErrorType.HTTP_ERROR
+                                        }
+                                    val retryAfter = response.header("Retry-After")?.trim()?.toLongOrNull()
+                                    val ex =
+                                        OpenRouterException(
+                                            errorType = errorType,
+                                            httpCode = code,
+                                            retryAfterSeconds = retryAfter,
+                                            message = cleanMessage,
+                                        )
+                                    if (code >= 500 && attempt < maxAttempts - 1) {
+                                        lastFailure = ex
+                                        return@use
+                                    }
+                                    return@withTimeout Result.failure<Map<String, String>>(ex)
+                                }
+
+                                val choiceResult = OpenRouterResponseParser.parseDjChoice(responseBody)
+                                if (choiceResult.isFailure) {
+                                    return@withTimeout Result.failure<Map<String, String>>(
+                                        choiceResult.exceptionOrNull()!!,
+                                    )
+                                }
+
+                                val choice = choiceResult.getOrThrow()
+                                if (choice.finishReason == "length") {
+                                    return@withTimeout Result.failure<Map<String, String>>(
+                                        OpenRouterException(
+                                            errorType = OpenRouterErrorType.INVALID_RESPONSE,
+                                            message = "AI response was truncated due to token limit",
+                                        ),
+                                    )
+                                }
+
+                                return@withTimeout OpenRouterResponseParser.validateDjCommentaries(
+                                    rawContent = choice.content.orEmpty(),
+                                    expectedIds = expectedIds,
+                                )
+                            }
+                        } catch (e: TimeoutCancellationException) {
+                            throw e
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: SocketTimeoutException) {
+                            lastFailure =
+                                OpenRouterException(
+                                    errorType = OpenRouterErrorType.TIMEOUT,
+                                    message = "AI request timed out",
+                                    cause = e,
+                                )
+                            if (attempt >= maxAttempts - 1) {
+                                return@withTimeout Result.failure<Map<String, String>>(lastFailure!!)
+                            }
+                        } catch (e: InterruptedIOException) {
+                            lastFailure =
+                                OpenRouterException(
+                                    errorType = OpenRouterErrorType.TIMEOUT,
+                                    message = "AI request timed out",
+                                    cause = e,
+                                )
+                            if (attempt >= maxAttempts - 1) {
+                                return@withTimeout Result.failure<Map<String, String>>(lastFailure!!)
+                            }
+                        } catch (e: IOException) {
+                            val offline =
+                                e is UnknownHostException ||
+                                    e is ConnectException ||
+                                    e is NoRouteToHostException ||
+                                    e is SocketException ||
+                                    e.message?.contains("Unable to resolve host", ignoreCase = true) == true
+                            lastFailure =
+                                OpenRouterException(
+                                    errorType = if (offline) OpenRouterErrorType.OFFLINE else OpenRouterErrorType.HTTP_ERROR,
+                                    message =
+                                        if (offline) {
+                                            "No internet connection"
+                                        } else {
+                                            sanitizeErrorMessage(e.message) ?: "Network error"
+                                        },
+                                    cause = e,
+                                )
+                            if (offline || attempt >= maxAttempts - 1) {
+                                return@withTimeout Result.failure<Map<String, String>>(lastFailure!!)
+                            }
+                        } catch (e: Exception) {
+                            return@withTimeout Result.failure<Map<String, String>>(
+                                OpenRouterException(
+                                    errorType = OpenRouterErrorType.INVALID_RESPONSE,
+                                    message = sanitizeErrorMessage(e.message) ?: "Failed to process AI response",
+                                    cause = e,
+                                ),
+                            )
+                        }
+
+                        attempt++
+                        delay(retryDelayMs * attempt)
+                    }
+
+                    Result.failure(
+                        lastFailure ?: OpenRouterException(
+                            errorType = OpenRouterErrorType.HTTP_ERROR,
+                            message = "Failed to receive AI response",
+                        ),
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                return@withContext Result.failure(
+                    OpenRouterException(
+                        errorType = OpenRouterErrorType.TIMEOUT,
+                        message = "AI request timed out",
+                        cause = e,
+                    ),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            }
+        }
+
+    private suspend fun executeCancellable(call: Call): Response =
+        suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation {
+                call.cancel()
+            }
+            call.enqueue(
+                object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (continuation.isActive) {
+                            continuation.resumeWithException(e)
+                        }
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        if (continuation.isActive) {
+                            continuation.resume(response)
+                        } else {
+                            response.close()
+                        }
+                    }
+                },
+            )
+        }
+
+    private fun extractSafeHttpErrorMessage(
+        code: Int,
+        httpMessage: String,
+        responseBody: String,
+    ): String {
+        val parsed =
+            try {
+                if (responseBody.isBlank()) {
+                    null
+                } else {
+                    val root = StructuralJsonParser(responseBody).parseValue() as? JsonNode.Obj
+                    val errorObj = root?.map?.get("error") as? JsonNode.Obj
+                    (errorObj?.map?.get("message") as? JsonNode.Str)?.value
+                }
+            } catch (_: Exception) {
+                null
+            }
+        val raw = parsed?.takeIf { it.isNotBlank() } ?: "HTTP $code${if (httpMessage.isNotBlank()) ": $httpMessage" else ""}"
+        return sanitizeErrorMessage(raw) ?: "HTTP $code"
+    }
+
+    internal fun validateAndResolveBaseUrl(baseUrl: String): String {
+        val candidate = baseUrl.trim().ifBlank { "https://openrouter.ai/api/v1/chat/completions" }
+        val httpUrl = candidate.toHttpUrlOrNull()
+            ?: throw IllegalArgumentException("Invalid AI base URL")
+        if (httpUrl.username.isNotEmpty() || httpUrl.password.isNotEmpty()) {
+            throw IllegalArgumentException("AI base URL must not contain embedded credentials")
+        }
+        val scheme = httpUrl.scheme.lowercase(Locale.US)
+        val host = httpUrl.host.lowercase(Locale.US)
+        val isLoopback = host == "localhost" || host == "127.0.0.1" || host == "::1"
+        if (scheme != "https" && !(scheme == "http" && isLoopback)) {
+            throw IllegalArgumentException("AI base URL must use HTTPS")
+        }
+        return httpUrl.toString()
+    }
+
+    internal fun sanitizeErrorMessage(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        return LogSanitizer.redact(raw)
+            .trim()
+            .take(160)
+    }
+
+    private fun escapeJson(value: String): String =
+        buildString(value.length + 8) {
+            for (ch in value) {
+                when (ch) {
+                    '\\' -> append("\\\\")
+                    '"' -> append("\\\"")
+                    '\b' -> append("\\b")
+                    '\u000C' -> append("\\f")
+                    '\n' -> append("\\n")
+                    '\r' -> append("\\r")
+                    '\t' -> append("\\t")
+                    else -> {
+                        if (ch.code < 0x20) {
+                            append("\\u")
+                            append(ch.code.toString(16).padStart(4, '0'))
+                        } else {
+                            append(ch)
+                        }
+                    }
+                }
+            }
+        }
 }

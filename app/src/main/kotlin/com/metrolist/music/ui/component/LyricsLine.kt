@@ -123,9 +123,8 @@ internal fun LyricsLine(
     bgVisible: Boolean,
     isSelected: Boolean,
     isSelectionModeActive: Boolean,
-    currentPositionState: Long,
+    positionProvider: () -> Long,
     lyricsOffset: Long,
-    playerConnection: PlayerConnection,
     lyricsTextSize: Float,
     lyricsLineSpacing: Float,
     expressiveAccent: Color,
@@ -234,7 +233,9 @@ internal fun LyricsLine(
                     )
                 )
 
-                val effectiveWords = if (item.words?.isNotEmpty() == true) {
+                val useOriginalWordTimings =
+                    if (romanizeAsMain && isRomanizedAvailable) false else item.words?.isNotEmpty() == true
+                val effectiveWords = if (useOriginalWordTimings) {
                     item.words
                 } else if (mainText != null) {
                     remember(mainText, item.time) {
@@ -258,9 +259,8 @@ internal fun LyricsLine(
                         mainText = mainText,
                         words = effectiveWords,
                         isActiveLine = isActiveLine,
-                        currentPositionState = currentPositionState,
+                        positionProvider = positionProvider,
                         lyricsOffset = lyricsOffset,
-                        playerConnection = playerConnection,
                         lyricStyle = lyricStyle,
                         lineColor = lineColor,
                         expressiveAccent = expressiveAccent,
@@ -322,9 +322,8 @@ private fun WordLevelLyrics(
     mainText: String,
     words: List<WordTimestamp>,
     isActiveLine: Boolean,
-    currentPositionState: Long,
+    positionProvider: () -> Long,
     lyricsOffset: Long,
-    playerConnection: PlayerConnection,
     lyricStyle: TextStyle,
     lineColor: Color,
     expressiveAccent: Color,
@@ -337,33 +336,6 @@ private fun WordLevelLyrics(
     val glowPaint = remember {
         android.graphics.Paint().apply {
             isAntiAlias = true
-        }
-    }
-    
-    var smoothPosition by remember { mutableLongStateOf(currentPositionState + lyricsOffset) }
-    
-    LaunchedEffect(isActiveLine) {
-        if (isActiveLine) {
-            var lastPlayerPos = playerConnection.player.currentPosition
-            var lastUpdateTime = System.currentTimeMillis()
-            while (isActive) {
-                withFrameMillis {
-                    val now = System.currentTimeMillis()
-                    val playerPos = playerConnection.player.currentPosition
-                    if (playerPos != lastPlayerPos) {
-                        lastPlayerPos = playerPos
-                        lastUpdateTime = now
-                    }
-                    val elapsed = now - lastUpdateTime
-                    smoothPosition = lastPlayerPos + lyricsOffset + (if (playerConnection.player.isPlaying) elapsed else 0)
-                }
-            }
-        }
-    }
-    
-    LaunchedEffect(isActiveLine, currentPositionState) {
-        if (!isActiveLine) {
-            smoothPosition = currentPositionState + lyricsOffset
         }
     }
 
@@ -522,6 +494,9 @@ private fun WordLevelLyrics(
             if (!isActiveLine) {
                 drawText(layoutResult, color = lineColor)
             } else {
+                // Read position inside DrawScope so only the active line Canvas redraws per frame
+                // with zero recompositions across the lyrics list.
+                val smoothPosition = positionProvider() + lyricsOffset
                 if (isRtlText) {
                     val (wordIdxMap, _, _) = charToWordData
                     val wordFactors = effectiveWords.map { word ->

@@ -16,12 +16,19 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import kotlinx.coroutines.TimeoutCancellationException
 
+private fun safeGetString(context: Context, resId: Int, fallback: String): String =
+    try {
+        context.getString(resId)
+    } catch (_: android.content.res.Resources.NotFoundException) {
+        fallback
+    }
+
 /**
  * Returns a concise, user-friendly error message based on the exception.
  * Raw internal exception stack traces or hostnames are never shown directly to users.
  */
 fun Throwable?.toUserFriendlyMessage(context: Context): String {
-    if (this == null) return context.getString(R.string.something_went_wrong)
+    if (this == null) return safeGetString(context, R.string.something_went_wrong, "Something went wrong")
 
     return when {
         this is UnknownHostException ||
@@ -29,24 +36,57 @@ fun Throwable?.toUserFriendlyMessage(context: Context): String {
         this is NoRouteToHostException ||
         this is SocketException ||
         (this is IOException && this.message?.contains("Unable to resolve host", ignoreCase = true) == true) -> {
-            context.getString(R.string.no_internet_connection) + "\n" + context.getString(R.string.check_connection_retry)
+            val title = safeGetString(context, R.string.no_internet_connection, "No internet connection")
+            val retry = safeGetString(context, R.string.check_connection_retry, "Please check your connection and try again.")
+            "$title\n$retry"
         }
 
         this is SocketTimeoutException || this is TimeoutCancellationException -> {
-            context.getString(R.string.connection_timed_out)
+            safeGetString(context, R.string.connection_timed_out, "Connection timed out")
         }
 
         this is ResponseException -> {
-            context.getString(R.string.service_unavailable)
+            safeGetString(context, R.string.service_unavailable, "Service temporarily unavailable")
         }
 
         this is kotlinx.serialization.SerializationException ||
         this is org.json.JSONException -> {
-            context.getString(R.string.unable_to_process_response)
+            safeGetString(context, R.string.unable_to_process_response, "Unable to process response")
         }
 
         else -> {
-            context.getString(R.string.something_went_wrong)
+            safeGetString(context, R.string.something_went_wrong, "Something went wrong")
+        }
+    }
+}
+
+fun Throwable?.toUserFriendlyMessage(): String {
+    if (this == null) return "Something went wrong"
+
+    return when {
+        this is UnknownHostException ||
+        this is ConnectException ||
+        this is NoRouteToHostException ||
+        this is SocketException ||
+        (this is IOException && this.message?.contains("Unable to resolve host", ignoreCase = true) == true) -> {
+            "No internet connection. Please check your connection and try again."
+        }
+
+        this is SocketTimeoutException || this is TimeoutCancellationException -> {
+            "Connection timed out"
+        }
+
+        this is ResponseException -> {
+            "Service temporarily unavailable"
+        }
+
+        this is kotlinx.serialization.SerializationException ||
+        this is org.json.JSONException -> {
+            "Unable to process response"
+        }
+
+        else -> {
+            "Something went wrong"
         }
     }
 }

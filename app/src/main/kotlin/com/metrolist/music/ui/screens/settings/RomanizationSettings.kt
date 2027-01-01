@@ -19,7 +19,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
+import com.metrolist.music.ui.component.SargamTopAppBar
 import androidx.compose.material3.TriStateCheckbox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateListOf
@@ -35,7 +35,6 @@ import com.metrolist.music.R
 import com.metrolist.music.constants.LyricsRomanizeAsMainKey
 import com.metrolist.music.constants.LyricsRomanizeCyrillicByLineKey
 import com.metrolist.music.constants.LyricsRomanizeList
-import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.component.Material3SettingsGroup
 import com.metrolist.music.ui.component.Material3SettingsItem
 import com.metrolist.music.ui.utils.backToMain
@@ -56,6 +55,59 @@ val defaultList = mutableListOf(
     "Macedonian" to true,
 )
 
+/**
+ * Parses a saved `LyricsRomanizeList` preference string (`"Language:true,Language:false"`)
+ * into valid `(language, enabled)` pairs, skipping malformed or blank entries.
+ * Returns [defaultEntries] when [raw] is blank or contains no valid entries.
+ */
+internal fun parseRomanizePreferences(
+    raw: String,
+    defaultEntries: List<Pair<String, Boolean>> = defaultList,
+): List<Pair<String, Boolean>> {
+    if (raw.isBlank()) return defaultEntries
+
+    val parsed =
+        raw.split(",").mapNotNull { entry ->
+            val trimmedEntry = entry.trim()
+            if (trimmedEntry.isEmpty()) return@mapNotNull null
+
+            val parts = trimmedEntry.split(":")
+            if (parts.size != 2) return@mapNotNull null
+
+            val lang = parts[0].trim()
+            val checkedRaw = parts[1].trim()
+            val checked =
+                when {
+                    checkedRaw.equals("true", ignoreCase = true) -> true
+                    checkedRaw.equals("false", ignoreCase = true) -> false
+                    else -> null
+                }
+            if (lang.isEmpty() || checked == null) return@mapNotNull null
+
+            lang to checked
+        }
+
+    return parsed.ifEmpty { defaultEntries }
+}
+
+/**
+ * Overlays valid entries from a saved `LyricsRomanizeList` preference string onto [defaultEntries],
+ * preserving defaults for any language missing or malformed in [raw].
+ */
+internal fun resolveRomanizePreferencesWithDefaults(
+    raw: String,
+    defaultEntries: List<Pair<String, Boolean>> = defaultList,
+): List<Pair<String, Boolean>> {
+    if (raw.isBlank()) return defaultEntries
+
+    val savedMap = parseRomanizePreferences(raw, defaultEntries = emptyList()).toMap()
+    if (savedMap.isEmpty()) return defaultEntries
+
+    return defaultEntries.map { (lang, defaultChecked) ->
+        lang to (savedMap[lang] ?: defaultChecked)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RomanizationSettings(
@@ -63,19 +115,10 @@ fun RomanizationSettings(
 ) {
     val (pref, prefValue) = rememberPreference(LyricsRomanizeList, "")
 
-    val initialList = remember(pref) {
-        if (pref.isEmpty()) defaultList
-        else {
-            val savedMap = pref.split(",").associate { entry ->
-                val (lang, checked) = entry.split(":")
-                lang to checked.toBoolean()
-            }
-
-            defaultList.map { (lang, defaultChecked) ->
-                Pair(lang, savedMap[lang] ?: defaultChecked)
-            }
+    val initialList =
+        remember(pref) {
+            resolveRomanizePreferencesWithDefaults(pref)
         }
-    }
 
     val states = remember(initialList) { mutableStateListOf(*initialList.toTypedArray()) }
 
@@ -87,7 +130,7 @@ fun RomanizationSettings(
 
     val (lyricsRomanizeAsMain, onLyricsRomanizeAsMainChange) = rememberPreference(
         LyricsRomanizeAsMainKey,
-        defaultValue = false
+        defaultValue = true
     )
 
     val (lyricsRomanizeCyrillicByLine, onLyricsRomanizeCyrillicByLineChange) = rememberPreference(
@@ -188,18 +231,9 @@ fun RomanizationSettings(
         )
     }
 
-    TopAppBar(
-        title = { Text(stringResource(R.string.lyrics_romanize_title)) },
-        navigationIcon = {
-            IconButton(
-                onClick = navController::navigateUp,
-                onLongClick = navController::backToMain,
-            ) {
-                Icon(
-                    painterResource(R.drawable.arrow_back),
-                    contentDescription = null,
-                )
-            }
-        }
+    SargamTopAppBar(
+        title = stringResource(R.string.lyrics_romanize_title),
+        onNavigateUp = navController::navigateUp,
+        onNavigateUpLongClick = navController::backToMain,
     )
 }

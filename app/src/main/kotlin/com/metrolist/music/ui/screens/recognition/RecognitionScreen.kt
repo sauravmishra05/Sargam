@@ -22,37 +22,39 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -68,6 +70,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -83,7 +87,14 @@ import coil3.compose.AsyncImage
 import com.metrolist.music.LocalDatabase
 import com.metrolist.music.R
 import com.metrolist.music.db.entities.RecognitionHistory
-import com.metrolist.music.ui.component.IconButton
+import com.metrolist.music.ui.component.SargamEmptyState
+import com.metrolist.music.ui.component.SargamErrorState
+import com.metrolist.music.ui.component.SargamTopAppBar
+import com.metrolist.music.ui.component.SargamTopBarIconButton
+import com.metrolist.music.ui.theme.SargamAquaGlow
+import com.metrolist.music.ui.theme.SargamEmeraldAccent
+import com.metrolist.music.ui.theme.liquidGlassCard
+import com.metrolist.music.ui.theme.pressScaleEffect
 import com.metrolist.music.ui.utils.backToMain
 import com.metrolist.music.utils.SearchRoutes
 import com.metrolist.shazamkit.models.RecognitionResult
@@ -102,6 +113,8 @@ fun RecognitionScreen(
     val database = LocalDatabase.current
     val coroutineScope = rememberCoroutineScope()
 
+    var startedFromScreen by remember { mutableStateOf(false) }
+
     // Only reset in Ready state: Listening/Processing belong to a running widget-service
     // recognition that must not be cancelled; Success/NoMatch/Error are results pending
     // display and history saving.
@@ -110,14 +123,21 @@ fun RecognitionScreen(
                 is RecognitionStatus.Ready
         ) {
             com.metrolist.music.recognition.MusicRecognitionService
-                .reset()
+                .reset(com.metrolist.music.recognition.MusicRecognitionService.OWNER_SCREEN)
         }
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            com.metrolist.music.recognition.MusicRecognitionService
-                .reset()
+            if (startedFromScreen) {
+                com.metrolist.music.recognition.MusicRecognitionService
+                    .cancel(com.metrolist.music.recognition.MusicRecognitionService.OWNER_SCREEN)
+            } else {
+                val status = com.metrolist.music.recognition.MusicRecognitionService.recognitionStatus.value
+                if (status !is RecognitionStatus.Listening && status !is RecognitionStatus.Processing) {
+                    com.metrolist.music.recognition.MusicRecognitionService.reset()
+                }
+            }
         }
     }
 
@@ -138,18 +158,26 @@ fun RecognitionScreen(
         ) { isGranted ->
             hasPermission = isGranted
             if (isGranted) {
+                startedFromScreen = true
                 coroutineScope.launch {
                     com.metrolist.music.recognition.MusicRecognitionService
-                        .recognize(context)
+                        .recognize(
+                            context = context,
+                            ownerId = com.metrolist.music.recognition.MusicRecognitionService.OWNER_SCREEN,
+                        )
                 }
             }
         }
 
     fun startRecognition() {
         if (hasPermission) {
+            startedFromScreen = true
             coroutineScope.launch {
                 com.metrolist.music.recognition.MusicRecognitionService
-                    .recognize(context)
+                    .recognize(
+                        context = context,
+                        ownerId = com.metrolist.music.recognition.MusicRecognitionService.OWNER_SCREEN,
+                    )
             }
         } else {
             permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -166,8 +194,9 @@ fun RecognitionScreen(
     }
 
     fun resetToReady() {
+        startedFromScreen = false
         com.metrolist.music.recognition.MusicRecognitionService
-            .reset()
+            .reset(com.metrolist.music.recognition.MusicRecognitionService.OWNER_SCREEN)
     }
 
     fun saveToHistory(result: RecognitionResult) {
@@ -199,22 +228,14 @@ fun RecognitionScreen(
     }
 
     Scaffold(
+        containerColor = Color.Transparent,
         topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.recognize_music)) },
-                navigationIcon = {
-                    IconButton(
-                        onClick = { navController.navigateUp() },
-                        onLongClick = { navController.backToMain() },
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.arrow_back),
-                            contentDescription = null,
-                        )
-                    }
-                },
+            SargamTopAppBar(
+                title = stringResource(R.string.recognize_music),
+                onNavigateUp = { navController.navigateUp() },
+                onNavigateUpLongClick = { navController.backToMain() },
                 actions = {
-                    IconButton(onClick = { navController.navigate("recognition_history") }) {
+                    SargamTopBarIconButton(onClick = { navController.navigate("recognition_history") }) {
                         Icon(
                             painter = painterResource(R.drawable.history),
                             contentDescription = stringResource(R.string.recognition_history),
@@ -229,6 +250,7 @@ fun RecognitionScreen(
                 Modifier
                     .fillMaxSize()
                     .padding(paddingValues)
+                    .verticalScroll(rememberScrollState())
                     .padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
@@ -248,8 +270,9 @@ fun RecognitionScreen(
                     is RecognitionStatus.Listening -> {
                         ListeningState(
                             onCancel = {
+                                startedFromScreen = false
                                 com.metrolist.music.recognition.MusicRecognitionService
-                                    .reset()
+                                    .cancel()
                             },
                         )
                     }
@@ -299,6 +322,11 @@ fun RecognitionScreen(
 
 @Composable
 private fun ReadyState(onStartRecognition: () -> Unit) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val accentColor = if (isDark) SargamEmeraldAccent else MaterialTheme.colorScheme.primary
+    val secondaryGlow = if (isDark) SargamAquaGlow else MaterialTheme.colorScheme.primary
+    val interactionSource = remember { MutableInteractionSource() }
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(24.dp),
@@ -306,33 +334,51 @@ private fun ReadyState(onStartRecognition: () -> Unit) {
         Box(
             modifier =
                 Modifier
-                    .size(200.dp)
+                    .size(216.dp)
                     .clip(CircleShape)
                     .background(
                         Brush.radialGradient(
                             colors =
                                 listOf(
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.3f),
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
+                                    accentColor.copy(alpha = if (isDark) 0.28f else 0.20f),
+                                    secondaryGlow.copy(alpha = if (isDark) 0.12f else 0.08f),
                                     Color.Transparent,
                                 ),
                         ),
-                    ).clickable { onStartRecognition() },
+                    ),
             contentAlignment = Alignment.Center,
         ) {
             Box(
                 modifier =
                     Modifier
                         .size(160.dp)
+                        .pressScaleEffect(
+                            targetScale = 0.93f,
+                            interactionSource = interactionSource,
+                        )
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary),
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(accentColor, secondaryGlow),
+                            ),
+                        )
+                        .border(
+                            width = 1.5.dp,
+                            color = Color.White.copy(alpha = if (isDark) 0.35f else 0.65f),
+                            shape = CircleShape,
+                        )
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = LocalIndication.current,
+                            onClick = onStartRecognition,
+                        ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     painter = painterResource(R.drawable.mic),
-                    contentDescription = null,
+                    contentDescription = stringResource(R.string.tap_to_recognize),
                     modifier = Modifier.size(64.dp),
-                    tint = MaterialTheme.colorScheme.onPrimary,
+                    tint = if (isDark) Color(0xFF041410) else MaterialTheme.colorScheme.onPrimary,
                 )
             }
         }
@@ -340,6 +386,7 @@ private fun ReadyState(onStartRecognition: () -> Unit) {
         Text(
             text = stringResource(R.string.tap_to_recognize),
             style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface,
         )
     }
@@ -347,6 +394,9 @@ private fun ReadyState(onStartRecognition: () -> Unit) {
 
 @Composable
 private fun ListeningState(onCancel: () -> Unit) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val accentColor = if (isDark) SargamEmeraldAccent else MaterialTheme.colorScheme.primary
+    val secondaryGlow = if (isDark) SargamAquaGlow else MaterialTheme.colorScheme.primary
     val infiniteTransition = rememberInfiniteTransition(label = "pulse")
     val scale by infiniteTransition.animateFloat(
         initialValue = 1f,
@@ -358,6 +408,8 @@ private fun ListeningState(onCancel: () -> Unit) {
             ),
         label = "scale",
     )
+    val micInteraction = remember { MutableInteractionSource() }
+    val cancelInteraction = remember { MutableInteractionSource() }
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -372,20 +424,20 @@ private fun ListeningState(onCancel: () -> Unit) {
             Box(
                 modifier =
                     Modifier
-                        .size(200.dp)
+                        .size(204.dp)
                         .scale(scale)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
+                        .background(secondaryGlow.copy(alpha = if (isDark) 0.16f else 0.14f)),
             )
 
             // Inner pulsing ring
             Box(
                 modifier =
                     Modifier
-                        .size(180.dp)
-                        .scale(scale * 0.9f)
+                        .size(182.dp)
+                        .scale(scale * 0.92f)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+                        .background(accentColor.copy(alpha = if (isDark) 0.24f else 0.20f)),
             )
 
             // Main button
@@ -393,16 +445,33 @@ private fun ListeningState(onCancel: () -> Unit) {
                 modifier =
                     Modifier
                         .size(160.dp)
+                        .pressScaleEffect(
+                            targetScale = 0.93f,
+                            interactionSource = micInteraction,
+                        )
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
-                        .clickable { onCancel() },
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(accentColor, secondaryGlow),
+                            ),
+                        )
+                        .border(
+                            width = 1.5.dp,
+                            color = Color.White.copy(alpha = if (isDark) 0.40f else 0.70f),
+                            shape = CircleShape,
+                        )
+                        .clickable(
+                            interactionSource = micInteraction,
+                            indication = LocalIndication.current,
+                            onClick = onCancel,
+                        ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     painter = painterResource(R.drawable.mic),
-                    contentDescription = null,
+                    contentDescription = stringResource(R.string.cancel),
                     modifier = Modifier.size(64.dp),
-                    tint = MaterialTheme.colorScheme.onPrimary,
+                    tint = if (isDark) Color(0xFF041410) else MaterialTheme.colorScheme.onPrimary,
                 )
             }
         }
@@ -410,10 +479,22 @@ private fun ListeningState(onCancel: () -> Unit) {
         Text(
             text = stringResource(R.string.listening),
             style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.SemiBold,
+            color = accentColor,
         )
 
-        OutlinedButton(onClick = onCancel) {
+        OutlinedButton(
+            onClick = onCancel,
+            interactionSource = cancelInteraction,
+            shape = CircleShape,
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .pressScaleEffect(
+                    targetScale = 0.95f,
+                    interactionSource = cancelInteraction,
+                ),
+        ) {
             Text(stringResource(R.string.cancel))
         }
     }
@@ -421,6 +502,10 @@ private fun ListeningState(onCancel: () -> Unit) {
 
 @Composable
 private fun ProcessingState() {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val accentColor = if (isDark) SargamEmeraldAccent else MaterialTheme.colorScheme.primary
+    val secondaryGlow = if (isDark) SargamAquaGlow else MaterialTheme.colorScheme.primary
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(24.dp),
@@ -431,19 +516,20 @@ private fun ProcessingState() {
             targetValue = 360f,
             animationSpec =
                 infiniteRepeatable(
-                    animation = tween(2000, easing = LinearEasing),
+                    animation = tween(1800, easing = LinearEasing),
                 ),
             label = "rotation",
         )
 
         Box(
-            modifier = Modifier.size(160.dp),
+            modifier = Modifier.size(164.dp),
             contentAlignment = Alignment.Center,
         ) {
             Box(
                 modifier =
                     Modifier
-                        .size(160.dp)
+                        .size(164.dp)
+                        .graphicsLayer { rotationZ = rotation }
                         .clip(CircleShape)
                         .border(
                             width = 4.dp,
@@ -451,28 +537,37 @@ private fun ProcessingState() {
                                 Brush.sweepGradient(
                                     colors =
                                         listOf(
-                                            MaterialTheme.colorScheme.primary,
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                                            accentColor,
+                                            secondaryGlow.copy(alpha = 0.5f),
                                             Color.Transparent,
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
-                                            MaterialTheme.colorScheme.primary,
+                                            accentColor.copy(alpha = 0.5f),
+                                            accentColor,
                                         ),
                                 ),
                             shape = CircleShape,
                         ),
             )
 
-            Icon(
-                painter = painterResource(R.drawable.music_note),
-                contentDescription = null,
-                modifier = Modifier.size(48.dp),
-                tint = MaterialTheme.colorScheme.primary,
-            )
+            Box(
+                modifier = Modifier
+                    .size(116.dp)
+                    .clip(CircleShape)
+                    .background(accentColor.copy(alpha = if (isDark) 0.14f else 0.10f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.music_note),
+                    contentDescription = null,
+                    modifier = Modifier.size(48.dp),
+                    tint = accentColor,
+                )
+            }
         }
 
         Text(
             text = stringResource(R.string.processing),
             style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface,
         )
     }
@@ -486,110 +581,149 @@ private fun SuccessState(
     onClose: () -> Unit,
     onSaveToHistory: (RecognitionResult) -> Unit,
 ) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val cardShape = RoundedCornerShape(28.dp)
+
     // Save to history when success is shown
     LaunchedEffect(result) {
         onSaveToHistory(result)
     }
 
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-        modifier = Modifier.padding(horizontal = 16.dp),
+    Card(
+        shape = cardShape,
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        modifier = Modifier
+            .widthIn(max = 420.dp)
+            .fillMaxWidth()
+            .liquidGlassCard(
+                shape = cardShape,
+                elevation = 0.dp,
+                isDark = isDark,
+            ),
     ) {
-        // Album art
-        Card(
-            modifier =
-                Modifier
-                    .size(180.dp)
-                    .aspectRatio(1f),
-            shape = RoundedCornerShape(com.metrolist.music.constants.ThumbnailCornerRadius),
-            elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(24.dp),
         ) {
+            // Album art
             AsyncImage(
                 model = result.coverArtHqUrl ?: result.coverArtUrl,
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
+                contentDescription = result.title,
+                modifier = Modifier
+                    .size(180.dp)
+                    .aspectRatio(1f)
+                    .clip(RoundedCornerShape(20.dp)),
                 contentScale = ContentScale.Crop,
             )
-        }
 
-        Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(4.dp))
 
-        // Track info
-        Text(
-            text = result.title,
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-
-        Text(
-            text = result.artist,
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-
-        result.album?.let { album ->
+            // Track info
             Text(
-                text = album,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                text = result.title,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            Text(
+                text = result.artist,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-        }
 
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // Action buttons - stacked vertically
-        Column(
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Button(
-                onClick = { onPlayOnApp(result) },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.play),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
+            result.album?.let { album ->
+                Text(
+                    text = album,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(stringResource(R.string.play_on_app))
             }
 
-            FilledTonalButton(
-                onClick = onTryAgain,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.mic),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(stringResource(R.string.re_listen))
-            }
+            Spacer(modifier = Modifier.height(8.dp))
 
-            // Close button - Material 3 Expressive outlined style
-            OutlinedButton(
-                onClick = onClose,
+            // Action buttons - stacked vertically
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Icon(
-                    painter = painterResource(R.drawable.close),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(stringResource(R.string.close))
+                val playInteraction = remember { MutableInteractionSource() }
+                Button(
+                    onClick = { onPlayOnApp(result) },
+                    interactionSource = playInteraction,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .pressScaleEffect(
+                            targetScale = 0.96f,
+                            interactionSource = playInteraction,
+                        ),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.play),
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.play_on_app))
+                }
+
+                val retryInteraction = remember { MutableInteractionSource() }
+                FilledTonalButton(
+                    onClick = onTryAgain,
+                    interactionSource = retryInteraction,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .pressScaleEffect(
+                            targetScale = 0.96f,
+                            interactionSource = retryInteraction,
+                        ),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.mic),
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.re_listen))
+                }
+
+                val closeInteraction = remember { MutableInteractionSource() }
+                OutlinedButton(
+                    onClick = onClose,
+                    interactionSource = closeInteraction,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .pressScaleEffect(
+                            targetScale = 0.96f,
+                            interactionSource = closeInteraction,
+                        ),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.close),
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.close))
+                }
             }
         }
     }
@@ -600,50 +734,13 @@ private fun NoMatchState(
     message: String,
     onTryAgain: () -> Unit,
 ) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(24.dp),
-    ) {
-        Box(
-            modifier =
-                Modifier
-                    .size(120.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.errorContainer),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.close),
-                contentDescription = null,
-                modifier = Modifier.size(48.dp),
-                tint = MaterialTheme.colorScheme.onErrorContainer,
-            )
-        }
-
-        Text(
-            text = stringResource(R.string.no_match_found),
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-        )
-
-        Text(
-            text = message,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 32.dp),
-        )
-
-        Button(onClick = onTryAgain) {
-            Icon(
-                painter = painterResource(R.drawable.refresh),
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(stringResource(R.string.try_again))
-        }
-    }
+    SargamEmptyState(
+        icon = R.drawable.close,
+        title = stringResource(R.string.no_match_found),
+        subtitle = message,
+        actionLabel = stringResource(R.string.try_again),
+        onAction = onTryAgain,
+    )
 }
 
 @Composable
@@ -651,48 +748,10 @@ private fun ErrorState(
     message: String,
     onTryAgain: () -> Unit,
 ) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(24.dp),
-    ) {
-        Box(
-            modifier =
-                Modifier
-                    .size(120.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.errorContainer),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.error),
-                contentDescription = null,
-                modifier = Modifier.size(48.dp),
-                tint = MaterialTheme.colorScheme.onErrorContainer,
-            )
-        }
-
-        Text(
-            text = stringResource(R.string.recognition_error),
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-        )
-
-        Text(
-            text = message,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 32.dp),
-        )
-
-        Button(onClick = onTryAgain) {
-            Icon(
-                painter = painterResource(R.drawable.refresh),
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(stringResource(R.string.try_again))
-        }
-    }
+    SargamErrorState(
+        title = stringResource(R.string.recognition_error),
+        message = message,
+        retryLabel = stringResource(R.string.try_again),
+        onRetry = onTryAgain,
+    )
 }

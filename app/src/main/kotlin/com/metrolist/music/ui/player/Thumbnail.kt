@@ -236,15 +236,19 @@ fun Thumbnail(
     // Grid state
     val thumbnailLazyGridState = rememberLazyGridState()
     
+    val currentMediaItemIndex by playerConnection.currentMediaItemIndex.collectAsStateWithLifecycle()
+    val shuffleModeEnabled by playerConnection.shuffleModeEnabled.collectAsStateWithLifecycle()
+
     // Calculate media items data - memoized
     val mediaItemsData by remember(
-        playerConnection.player.currentMediaItemIndex,
-        playerConnection.player.shuffleModeEnabled,
+        currentMediaItemIndex,
+        shuffleModeEnabled,
         swipeThumbnail,
         mediaMetadata
     ) {
         derivedStateOf {
-            getMediaItems(playerConnection.player, swipeThumbnail)
+            playerConnection.getPlayerOrNull()?.let { getMediaItems(it, swipeThumbnail) }
+                ?: MediaItemsData(emptyList(), -1)
         }
     }
     
@@ -270,10 +274,11 @@ fun Thumbnail(
     LaunchedEffect(itemScrollOffset) {
         if (!thumbnailLazyGridState.isScrollInProgress || !swipeThumbnail || itemScrollOffset != 0 || currentMediaIndex < 0) return@LaunchedEffect
 
+        val player = playerConnection.getPlayerOrNull() ?: return@LaunchedEffect
         if (currentItem > currentMediaIndex && canSkipNext) {
-            playerConnection.player.seekToNext()
+            player.seekToNext()
         } else if (currentItem < currentMediaIndex && canSkipPrevious) {
-            playerConnection.player.seekToPreviousMediaItem()
+            player.seekToPreviousMediaItem()
         }
     }
 
@@ -289,7 +294,7 @@ fun Thumbnail(
         }
     }
 
-    LaunchedEffect(playerConnection.player.currentMediaItemIndex) {
+    LaunchedEffect(currentMediaItemIndex) {
         val index = mediaItemsData.currentIndex
         if (index >= 0 && index != currentItem) {
             thumbnailLazyGridState.scrollToItem(index)
@@ -532,9 +537,10 @@ private fun ThumbnailItem(
                 detectTapGestures(
                     onDoubleTap = { offset ->
                         if (isListenTogetherGuest) return@detectTapGestures
+                        val player = playerConnection.getPlayerOrNull() ?: return@detectTapGestures
 
-                        val currentPosition = playerConnection.player.currentPosition
-                        val duration = playerConnection.player.duration
+                        val currentPosition = player.currentPosition
+                        val duration = player.duration
 
                         val now = System.currentTimeMillis()
                         if (incrementalSeekSkipEnabled && now - lastTapTime < 1000) {
@@ -549,11 +555,17 @@ private fun ThumbnailItem(
                         val isLeftSide = (layoutDirection == LayoutDirection.Ltr && offset.x < size.width / 2) ||
                                 (layoutDirection == LayoutDirection.Rtl && offset.x > size.width / 2)
 
+                        val targetPosition =
+                            resolveDoubleTapSeekTarget(
+                                currentPosition = currentPosition,
+                                duration = duration,
+                                skipAmount = skipAmount.toLong(),
+                                isLeftSide = isLeftSide,
+                            )
+                        player.seekTo(targetPosition)
                         if (isLeftSide) {
-                            playerConnection.player.seekTo((currentPosition - skipAmount).coerceAtLeast(0))
                             onSeek(context.getString(R.string.seek_backward_dynamic, skipAmount / 1000), true)
                         } else {
-                            playerConnection.player.seekTo((currentPosition + skipAmount).coerceAtMost(duration))
                             onSeek(context.getString(R.string.seek_forward_dynamic, skipAmount / 1000), true)
                         }
                     }
@@ -674,3 +686,17 @@ private fun SeekEffectOverlay(
             .padding(8.dp)
     )
 }
+
+internal fun resolveDoubleTapSeekTarget(
+    currentPosition: Long,
+    duration: Long,
+    skipAmount: Long,
+    isLeftSide: Boolean,
+): Long =
+    if (isLeftSide) {
+        (currentPosition - skipAmount).coerceAtLeast(0L)
+    } else if (duration > 0L) {
+        (currentPosition + skipAmount).coerceAtMost(duration)
+    } else {
+        (currentPosition + skipAmount).coerceAtLeast(0L)
+    }

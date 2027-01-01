@@ -17,10 +17,12 @@ import com.metrolist.music.di.DownloadCache
 import com.metrolist.music.di.PlayerCache
 import com.metrolist.music.extensions.filterExplicit
 import com.metrolist.music.extensions.filterVideoSongs
+import com.metrolist.music.playback.DownloadUtil
 import com.metrolist.music.utils.dataStore
-import com.metrolist.music.utils.get
+import com.metrolist.music.utils.getSuspend
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,6 +35,7 @@ class CachePlaylistViewModel
     constructor(
         @ApplicationContext private val context: Context,
         private val database: MusicDatabase,
+        private val downloadUtil: DownloadUtil,
         @PlayerCache private val playerCache: Cache,
         @DownloadCache private val downloadCache: Cache,
     ) : ViewModel() {
@@ -40,20 +43,21 @@ class CachePlaylistViewModel
         val cachedSongs: StateFlow<List<Song>> = _cachedSongs
 
         init {
-            viewModelScope.launch {
+            viewModelScope.launch(Dispatchers.IO) {
                 while (true) {
-                    val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-                    val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
+                    val activeUid = downloadUtil.getCurrentOwnerUid()
+                    if (activeUid == null) {
+                        _cachedSongs.value = emptyList()
+                        delay(1000)
+                        continue
+                    }
 
-                    // Candidate set: anything currently present in either cache. We no longer
-                    // SET dateDownload here — that decision belongs solely to MusicService's
-                    // markCachedIfFullyDownloaded(), which only fires once a track actually
-                    // finishes playing naturally (MEDIA_ITEM_TRANSITION_REASON_AUTO). This loop
-                    // only displays already-flagged songs and self-heals: if a song's dateDownload
-                    // is set but its backing cache data is gone now (evicted, or manually removed
-                    // via removeSongFromCache), the flag gets cleared so the list — and the DB —
-                    // stay honest.
-                    val candidateIds = playerCache.keys.toSet() + downloadCache.keys.toSet()
+                    val hideExplicit = context.dataStore.getSuspend(HideExplicitKey, false)
+                    val hideVideoSongs = context.dataStore.getSuspend(HideVideoSongsKey, false)
+
+                    val candidateIds =
+                        downloadUtil.extractOwnedPlayerCacheSongIds(playerCache.keys) +
+                            downloadUtil.getOwnedDownloadIds()
                     val songs =
                         if (candidateIds.isNotEmpty()) {
                             database.getSongsByIds(candidateIds.toList())
@@ -66,13 +70,14 @@ class CachePlaylistViewModel
 
                     for (song in flagged) {
                         val contentLength = song.format?.contentLength
+                        val isOwnedDownload = downloadUtil.isDownloadOwnedByCurrentUser(song.song.id)
                         val stillCached =
-                            song.song.isDownloaded ||
+                            (isOwnedDownload && song.song.isDownloaded) ||
                                 (
                                     contentLength != null &&
                                         (
-                                            downloadCache.isCached(song.song.id, 0, contentLength) ||
-                                                playerCache.isCached(song.song.id, 0, contentLength)
+                                            (isOwnedDownload && downloadCache.isCached(song.song.id, 0, contentLength)) ||
+                                                downloadUtil.isPlayerCacheCached(song.song.id, 0, contentLength)
                                         )
                                 )
                         if (stillCached) {
@@ -94,6 +99,6 @@ class CachePlaylistViewModel
         }
 
         fun removeSongFromCache(songId: String) {
-            playerCache.removeResource(songId)
+            downloadUtil.removePlayerCacheForCurrentUser(songId)
         }
     }

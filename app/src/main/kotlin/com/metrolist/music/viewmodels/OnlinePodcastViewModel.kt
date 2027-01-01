@@ -31,7 +31,7 @@ class OnlinePodcastViewModel @Inject constructor(
     val database: MusicDatabase,
     private val syncUtils: SyncUtils,
 ) : ViewModel() {
-    private val podcastId = savedStateHandle.get<String>("podcastId")!!
+    private val podcastId = savedStateHandle.get<String>("podcastId").orEmpty()
 
     val podcast = MutableStateFlow<PodcastItem?>(null)
     val episodes = MutableStateFlow<List<EpisodeItem>>(emptyList())
@@ -40,18 +40,27 @@ class OnlinePodcastViewModel @Inject constructor(
         p?.let { database.podcast(it.id) } ?: flowOf(null)
     }.stateIn(viewModelScope, SharingStarted.Lazily, null)
 
-    private val _isLoading = MutableStateFlow(true)
+    private val _isLoading = MutableStateFlow(podcastId.isNotBlank())
     val isLoading = _isLoading.asStateFlow()
 
-    private val _error = MutableStateFlow<String?>(null)
+    private val _error = MutableStateFlow<String?>(
+        if (podcastId.isBlank()) "Invalid podcast ID" else null,
+    )
     val error = _error.asStateFlow()
 
     init {
         Timber.d("ViewModel init with podcastId: $podcastId")
-        fetchPodcastData()
+        if (podcastId.isNotBlank()) {
+            fetchPodcastData()
+        }
     }
 
     private fun fetchPodcastData() {
+        if (podcastId.isBlank()) {
+            _isLoading.value = false
+            _error.value = "Invalid podcast ID"
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             Timber.d("fetchPodcastData called for: $podcastId")
             _isLoading.value = true

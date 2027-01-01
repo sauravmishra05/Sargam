@@ -80,45 +80,59 @@ fun WrappedTop5ArtistsScreen(topArtists: List<Artist>, isVisible: Boolean) {
             Spacer(modifier = Modifier.height(32.dp))
 
             Column {
-                topArtists.forEachIndexed { index, artist ->
+                if (topArtists.isEmpty()) {
                     AnimatedVisibility(
                         visible = visible,
-                        enter = fadeIn(animationSpec = tween(600, delayMillis = 400 + (index * 200))) + slideInVertically(animationSpec = tween(600, delayMillis = 400 + (index * 200)))
+                        enter = fadeIn(animationSpec = tween(600, delayMillis = 400))
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Text(
+                            text = stringResource(id = R.string.wrapped_no_data),
+                            color = Color.White.copy(alpha = 0.7f),
+                            fontSize = 18.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                } else {
+                    topArtists.forEachIndexed { index, artist ->
+                        AnimatedVisibility(
+                            visible = visible,
+                            enter = fadeIn(animationSpec = tween(600, delayMillis = 400 + (index * 200))) + slideInVertically(animationSpec = tween(600, delayMillis = 400 + (index * 200)))
                         ) {
-                            Text(
-                                text = "${index + 1}",
-                                fontFamily = bbh_bartle,
-                                fontSize = 36.sp,
-                                color = Color.White.copy(alpha = 0.8f),
-                                modifier = Modifier.width(40.dp)
-                            )
-                            Spacer(modifier = Modifier.width(16.dp))
-                            AsyncImage(
-                                model = artist.artist.thumbnailUrl,
-                                contentDescription = "Artist image",
+                            Row(
                                 modifier = Modifier
-                                    .size(64.dp)
-                                    .clip(CircleShape),
-                                contentScale = ContentScale.Crop
-                            )
-                            Spacer(modifier = Modifier.width(16.dp))
-                            Column {
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Text(
-                                    text = artist.artist.name,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 16.sp
+                                    text = "${index + 1}",
+                                    fontFamily = bbh_bartle,
+                                    fontSize = 36.sp,
+                                    color = Color.White.copy(alpha = 0.8f),
+                                    modifier = Modifier.width(40.dp)
                                 )
-                                Text(
-                                    text = stringResource(id = R.string.wrapped_artist_listening_time, (artist.timeListened ?: 0) / 60000),
-                                    color = Color.White.copy(alpha = 0.7f),
-                                    fontSize = 14.sp
+                                Spacer(modifier = Modifier.width(16.dp))
+                                AsyncImage(
+                                    model = artist.artist.thumbnailUrl,
+                                    contentDescription = "Artist image",
+                                    modifier = Modifier
+                                        .size(64.dp)
+                                        .clip(CircleShape),
+                                    contentScale = ContentScale.Crop
                                 )
+                                Spacer(modifier = Modifier.width(16.dp))
+                                Column {
+                                    Text(
+                                        text = artist.artist.name,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 16.sp
+                                    )
+                                    Text(
+                                        text = stringResource(id = R.string.wrapped_artist_listening_time, (artist.timeListened ?: 0) / 60000),
+                                        color = Color.White.copy(alpha = 0.7f),
+                                        fontSize = 14.sp
+                                    )
+                                }
                             }
                         }
                     }

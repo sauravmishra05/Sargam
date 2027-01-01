@@ -22,10 +22,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -35,6 +37,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.metrolist.music.eq.data.FilterType
 import com.metrolist.music.eq.data.ParametricEQBand
+import com.metrolist.music.ui.theme.SargamEmeraldAccent
+import com.metrolist.music.ui.theme.liquidGlassCard
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -75,12 +79,13 @@ fun EqFrequencyResponseGraph(
     engineEnabled: Boolean = true,
 ) {
     val textMeasurer = rememberTextMeasurer()
-    val primaryColor = MaterialTheme.colorScheme.primary
-    val surfaceColor = MaterialTheme.colorScheme.surfaceContainer
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val primaryColor = if (isDark) SargamEmeraldAccent else MaterialTheme.colorScheme.primary
     val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
     val zeroLineColor = primaryColor.copy(alpha = 0.35f)
     val labelStyle = TextStyle(fontSize = 9.sp, color = labelColor, fontWeight = FontWeight.Medium)
+    val cardShape = RoundedCornerShape(22.dp)
 
     // Animate each band gain smoothly so graph transitions seamlessly when switching presets or toggling ON/OFF
     val animatedBands = bands.mapIndexed { index, band ->
@@ -100,15 +105,20 @@ fun EqFrequencyResponseGraph(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(16.dp),
-        color = surfaceColor,
-        tonalElevation = 1.dp
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .liquidGlassCard(
+                shape = cardShape,
+                elevation = 0.dp,
+                isDark = isDark,
+            ),
+        shape = cardShape,
+        color = Color.Transparent,
+        tonalElevation = 0.dp,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp)
+                .padding(14.dp)
         ) {
             Row(
                 modifier = Modifier
@@ -121,7 +131,7 @@ fun EqFrequencyResponseGraph(
                     text = "FREQUENCY RESPONSE",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = primaryColor,
                     letterSpacing = 1.sp
                 )
                 Text(

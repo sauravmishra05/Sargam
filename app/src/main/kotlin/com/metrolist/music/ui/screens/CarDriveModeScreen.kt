@@ -33,8 +33,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
+import com.metrolist.music.ui.component.SargamTopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -54,6 +53,13 @@ import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
 import com.metrolist.music.ui.theme.SargamEmeraldAccent
 import com.metrolist.music.ui.theme.pressScaleEffect
+import com.metrolist.music.utils.SearchRoutes
+
+internal fun resolveCarVoiceSearchRoute(spokenText: String?): String? {
+    val trimmed = spokenText?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    return SearchRoutes.resultRoute(trimmed)
+}
 
 /**
  * High-contrast, large-button player screen designed for safe interaction while driving.
@@ -73,25 +79,18 @@ fun CarDriveModeScreen(
     ) { result ->
         if (result.resultCode == android.app.Activity.RESULT_OK) {
             val spokenText = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-            if (!spokenText.isNullOrBlank()) {
-                navController.navigate("search?query=$spokenText")
+            resolveCarVoiceSearchRoute(spokenText)?.let { route ->
+                navController.navigate(route)
             }
         }
     }
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.car_drive_mode), fontWeight = FontWeight.Bold) },
-                navigationIcon = {
-                    IconButton(onClick = { navController.navigateUp() }) {
-                        Icon(
-                            painter = painterResource(R.drawable.arrow_back),
-                            contentDescription = stringResource(R.string.dismiss)
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Black)
+            SargamTopAppBar(
+                title = stringResource(R.string.car_drive_mode),
+                onNavigateUp = { navController.navigateUp() },
+                useGlassSurface = false,
             )
         },
         containerColor = Color.Black
@@ -181,7 +180,7 @@ fun CarDriveModeScreen(
                     modifier = Modifier
                         .size(80.dp)
                         .background(Color.DarkGray, CircleShape)
-                        .pressScaleEffect(targetScale = 0.88f) { playerConnection?.player?.seekToPrevious() },
+                        .pressScaleEffect(targetScale = 0.88f) { playerConnection?.seekToPrevious() },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -198,8 +197,8 @@ fun CarDriveModeScreen(
                         .size(100.dp)
                         .background(SargamEmeraldAccent, CircleShape)
                         .pressScaleEffect(targetScale = 0.88f) {
-                            if (isPlaying) playerConnection?.player?.pause()
-                            else playerConnection?.player?.play()
+                            if (isPlaying) playerConnection?.pause()
+                            else playerConnection?.play()
                         },
                     contentAlignment = Alignment.Center
                 ) {
@@ -216,7 +215,7 @@ fun CarDriveModeScreen(
                     modifier = Modifier
                         .size(80.dp)
                         .background(Color.DarkGray, CircleShape)
-                        .pressScaleEffect(targetScale = 0.88f) { playerConnection?.player?.seekToNext() },
+                        .pressScaleEffect(targetScale = 0.88f) { playerConnection?.seekToNext() },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(

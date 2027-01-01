@@ -69,12 +69,12 @@ import com.metrolist.music.constants.YtmSyncKey
 import com.metrolist.music.extensions.matchesNormalizedQuery
 import com.metrolist.music.extensions.normalizeForSearch
 import com.metrolist.music.ui.component.ChipsRow
-import com.metrolist.music.ui.component.EmptyPlaceholder
 import com.metrolist.music.ui.component.LibrarySearchEmptyPlaceholder
 import com.metrolist.music.ui.component.LibrarySearchHeader
 import com.metrolist.music.ui.component.LibraryAlbumGridItem
 import com.metrolist.music.ui.component.LibraryAlbumListItem
 import com.metrolist.music.ui.component.LocalMenuState
+import com.metrolist.music.ui.component.SargamEmptyState
 import com.metrolist.music.ui.component.SortHeader
 import com.metrolist.music.utils.rememberEnumPreference
 import com.metrolist.music.utils.rememberPreference
@@ -278,9 +278,9 @@ fun LibraryAlbumsScreen(
                                 if (searchQuery.isNotBlank()) {
                                     LibrarySearchEmptyPlaceholder(modifier = Modifier.animateItem())
                                 } else {
-                                    EmptyPlaceholder(
+                                    SargamEmptyState(
                                         icon = R.drawable.album,
-                                        text = stringResource(R.string.library_album_empty),
+                                        title = stringResource(R.string.library_album_empty),
                                         modifier = Modifier.animateItem(),
                                     )
                                 }
@@ -336,9 +336,9 @@ fun LibraryAlbumsScreen(
                                 if (searchQuery.isNotBlank()) {
                                     LibrarySearchEmptyPlaceholder(modifier = Modifier.animateItem())
                                 } else {
-                                    EmptyPlaceholder(
+                                    SargamEmptyState(
                                         icon = R.drawable.album,
-                                        text = stringResource(R.string.library_album_empty),
+                                        title = stringResource(R.string.library_album_empty),
                                         modifier = Modifier.animateItem(),
                                     )
                                 }

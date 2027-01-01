@@ -184,14 +184,15 @@ Output MUST be a JSON array with EXACTLY $lineCount strings."""
                             continue
                         }
 
-                        val errorMsg =
+                        val rawErrorMsg =
                             try {
                                 JSONObject(responseBody ?: "").optJSONObject("error")?.optString("message")
                                     ?: "HTTP ${response.code}: ${response.message}"
                             } catch (e: Exception) {
                                 "HTTP ${response.code}: ${response.message}"
                             }
-                        return@withContext Result.failure(Exception("Translation failed: $errorMsg"))
+                        val safeErrorMsg = OpenRouterService.sanitizeErrorMessage(rawErrorMsg) ?: "HTTP ${response.code}"
+                        return@withContext Result.failure(Exception("Translation failed: $safeErrorMsg"))
                     }
 
                     if (responseBody == null) {
@@ -262,7 +263,9 @@ Output MUST be a JSON array with EXACTLY $lineCount strings."""
                     }
                 } catch (e: Exception) {
                     if (currentAttempt == maxRetries - 1) {
-                        return@withContext Result.failure(e)
+                        return@withContext Result.failure(
+                            Exception(OpenRouterService.sanitizeErrorMessage(e.message) ?: "Translation failed", e),
+                        )
                     }
                 }
                 currentAttempt++

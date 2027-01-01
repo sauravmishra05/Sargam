@@ -1,5 +1,6 @@
 package com.dpi
 
+import android.app.Application
 import android.content.Context
 import timber.log.Timber
 
@@ -10,6 +11,7 @@ import timber.log.Timber
  *
  * Supported scale factors:
  * - 1.0f (100%) - Native density (default)
+ * - 0.85f (85%) - Slightly Compact
  * - 0.75f (75%) - Compact
  * - 0.65f (65%) - Very Compact
  * - 0.55f (55%) - Ultra Compact
@@ -18,8 +20,9 @@ class DensityScaler : BaseLifecycleContentProvider() {
 
     override fun onCreate(): Boolean {
         val context = context ?: return false
+        val application = context.applicationContext as? Application ?: context as? Application
         val scaleFactor = getScaleFactorFromPreferences(context)
-        DensityConfiguration(scaleFactor).applyDensityScaling(context)
+        DensityConfiguration(scaleFactor).applyDensityScaling(context, application)
         return true
     }
 

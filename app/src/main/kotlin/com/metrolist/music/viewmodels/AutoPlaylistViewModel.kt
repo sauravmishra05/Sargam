@@ -15,6 +15,7 @@ import com.metrolist.music.constants.SongSortDescendingKey
 import com.metrolist.music.constants.SongSortType
 import com.metrolist.music.constants.SongSortTypeKey
 import com.metrolist.music.db.MusicDatabase
+import com.metrolist.music.db.entities.Song
 import com.metrolist.music.extensions.filterExplicit
 import com.metrolist.music.extensions.filterVideoSongs
 import com.metrolist.music.extensions.toEnum
@@ -25,6 +26,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
@@ -43,39 +45,43 @@ constructor(
     savedStateHandle: SavedStateHandle,
     private val syncUtils: SyncUtils,
 ) : ViewModel() {
-    val playlist = savedStateHandle.get<String>("playlist")!!
+    val playlist = savedStateHandle.get<String>("playlist").orEmpty()
 
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing = _isRefreshing.asStateFlow()
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    val likedSongs =
-        context.dataStore.data
-            .map {
-                Triple(
-                    it[SongSortTypeKey].toEnum(SongSortType.CREATE_DATE) to (it[SongSortDescendingKey]
-                        ?: true),
-                    it[HideExplicitKey] ?: false,
-                    it[HideVideoSongsKey] ?: false
-                )
-            }
-            .distinctUntilChanged()
-            .flatMapLatest { (sortDesc, hideExplicit, hideVideoSongs) ->
-                val (sortType, descending) = sortDesc
-                when (playlist) {
-                    "liked" -> database.likedSongs(sortType, descending)
-                        .map { it.filterExplicit(hideExplicit).filterVideoSongs(hideVideoSongs) }
-
-                    "downloaded" -> database.downloadedSongs(sortType, descending)
-                        .map { it.filterExplicit(hideExplicit).filterVideoSongs(hideVideoSongs) }
-
-                    "uploaded" -> database.uploadedSongs(sortType, descending)
-                        .map { it.filterExplicit(hideExplicit).filterVideoSongs(hideVideoSongs) }
-
-                    else -> kotlinx.coroutines.flow.flowOf(emptyList())
+    val likedSongs: StateFlow<List<Song>> =
+        if (playlist.isBlank()) {
+            MutableStateFlow<List<Song>>(emptyList()).asStateFlow()
+        } else {
+            context.dataStore.data
+                .map {
+                    Triple(
+                        it[SongSortTypeKey].toEnum(SongSortType.CREATE_DATE) to (it[SongSortDescendingKey]
+                            ?: true),
+                        it[HideExplicitKey] ?: false,
+                        it[HideVideoSongsKey] ?: false
+                    )
                 }
-            }
-            .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Lazily, emptyList())
+                .distinctUntilChanged()
+                .flatMapLatest { (sortDesc, hideExplicit, hideVideoSongs) ->
+                    val (sortType, descending) = sortDesc
+                    when (playlist) {
+                        "liked" -> database.likedSongs(sortType, descending)
+                            .map { it.filterExplicit(hideExplicit).filterVideoSongs(hideVideoSongs) }
+
+                        "downloaded" -> database.downloadedSongs(sortType, descending)
+                            .map { it.filterExplicit(hideExplicit).filterVideoSongs(hideVideoSongs) }
+
+                        "uploaded" -> database.uploadedSongs(sortType, descending)
+                            .map { it.filterExplicit(hideExplicit).filterVideoSongs(hideVideoSongs) }
+
+                        else -> kotlinx.coroutines.flow.flowOf(emptyList())
+                    }
+                }
+                .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Lazily, emptyList())
+        }
 
     fun syncLikedSongs() {
         viewModelScope.launch(Dispatchers.IO) { syncUtils.syncLikedSongs() }
@@ -86,6 +92,7 @@ constructor(
     }
 
     fun refresh() {
+        if (playlist.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
             _isRefreshing.value = true
             when (playlist) {

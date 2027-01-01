@@ -55,6 +55,11 @@ class MusicRecognizerWidgetReceiver : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray
     ) {
+        val deps = WidgetDependenciesResolver.resolve(context)
+        if (deps != null && !deps.userSessionDataManager.hasActiveWorkspace) {
+            resetWidgetState(context, appWidgetManager)
+            return
+        }
         updateAllWidgets(context, appWidgetManager)
     }
 
@@ -65,6 +70,11 @@ class MusicRecognizerWidgetReceiver : AppWidgetProvider() {
         newOptions: Bundle
     ) {
         super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
+        val deps = WidgetDependenciesResolver.resolve(context)
+        if (deps != null && !deps.userSessionDataManager.hasActiveWorkspace) {
+            resetWidgetState(context, appWidgetManager)
+            return
+        }
         updateAllWidgets(context, appWidgetManager)
     }
 
@@ -72,20 +82,15 @@ class MusicRecognizerWidgetReceiver : AppWidgetProvider() {
         super.onReceive(context, intent)
         when (intent.action) {
             ACTION_START_RECOGNITION -> handleStartRecognition(context)
-            ACTION_UPDATE_WIDGET -> updateAllWidgets(context, AppWidgetManager.getInstance(context))
-            ACTION_RESET_STATE -> {
-                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit()
-                    .putInt(PREF_STATE, STATE_IDLE)
-                    .putString(PREF_SONG_TITLE, "")
-                    .putString(PREF_ARTIST_NAME, "")
-                    .putString(PREF_ERROR_MESSAGE, "")
-                    .putString(PREF_COVER_ART_PATH, "")
-                    .putInt(PREF_PULSE_FRAME, 0)
-                    .apply()
-                File(context.cacheDir, ALBUM_ART_CACHE_FILE).delete()
-                updateAllWidgets(context, AppWidgetManager.getInstance(context))
+            ACTION_UPDATE_WIDGET -> {
+                val deps = WidgetDependenciesResolver.resolve(context)
+                if (deps != null && !deps.userSessionDataManager.hasActiveWorkspace) {
+                    resetWidgetState(context)
+                } else {
+                    updateAllWidgets(context, AppWidgetManager.getInstance(context))
+                }
             }
+            ACTION_RESET_STATE -> resetWidgetState(context)
         }
     }
 
@@ -97,11 +102,20 @@ class MusicRecognizerWidgetReceiver : AppWidgetProvider() {
 
         // If active → stop
         if (currentState == STATE_LISTENING || currentState == STATE_PROCESSING) {
-            context.startService(
-                Intent(context, MusicRecognizerWidgetService::class.java).apply {
-                    action = MusicRecognizerWidgetService.ACTION_STOP_RECOGNITION
-                }
-            )
+            val stopped = runCatching {
+                context.startService(
+                    Intent(context, MusicRecognizerWidgetService::class.java).apply {
+                        action = MusicRecognizerWidgetService.ACTION_STOP_RECOGNITION
+                    },
+                )
+            }.isSuccess
+            if (!stopped) {
+                prefs.edit()
+                    .putInt(PREF_STATE, STATE_IDLE)
+                    .putInt(PREF_PULSE_FRAME, 0)
+                    .apply()
+                updateAllWidgets(context, AppWidgetManager.getInstance(context))
+            }
             return
         }
 
@@ -116,19 +130,42 @@ class MusicRecognizerWidgetReceiver : AppWidgetProvider() {
                 Intent(context, MainActivity::class.java).apply {
                     action = MainActivity.ACTION_RECOGNITION
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                }
+                },
             )
             return
         }
 
-        // Start recognition foreground service
+        // Start recognition foreground service safely across Android 8-15 background restrictions
         val serviceIntent = Intent(context, MusicRecognizerWidgetService::class.java).apply {
             action = MusicRecognizerWidgetService.ACTION_START_RECOGNITION
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(serviceIntent)
-        } else {
-            context.startService(serviceIntent)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(serviceIntent)
+            } else {
+                context.startService(serviceIntent)
+            }
+        } catch (_: SecurityException) {
+            prefs.edit()
+                .putInt(PREF_STATE, STATE_ERROR)
+                .putString(PREF_ERROR_MESSAGE, context.getString(R.string.widget_recognizer_error_permission))
+                .putString(PREF_COVER_ART_PATH, "")
+                .putInt(PREF_PULSE_FRAME, 0)
+                .apply()
+            updateAllWidgets(context, AppWidgetManager.getInstance(context))
+        } catch (e: RuntimeException) {
+            val isBackgroundBlocked =
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    e::class.java.name == "android.app.ForegroundServiceStartNotAllowedException") ||
+                    e is IllegalStateException
+            if (!isBackgroundBlocked) throw e
+            prefs.edit()
+                .putInt(PREF_STATE, STATE_ERROR)
+                .putString(PREF_ERROR_MESSAGE, context.getString(R.string.widget_recognizer_error_background))
+                .putString(PREF_COVER_ART_PATH, "")
+                .putInt(PREF_PULSE_FRAME, 0)
+                .apply()
+            updateAllWidgets(context, AppWidgetManager.getInstance(context))
         }
     }
 
@@ -336,5 +373,22 @@ class MusicRecognizerWidgetReceiver : AppWidgetProvider() {
         const val ACTION_START_RECOGNITION = "com.metrolist.music.widget.recognizer.TAP_MIC"
         const val ACTION_UPDATE_WIDGET = "com.metrolist.music.widget.recognizer.UPDATE"
         const val ACTION_RESET_STATE = "com.metrolist.music.widget.recognizer.RESET"
+
+        fun resetWidgetState(
+            context: Context,
+            appWidgetManager: AppWidgetManager = AppWidgetManager.getInstance(context),
+        ) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putInt(PREF_STATE, STATE_IDLE)
+                .putString(PREF_SONG_TITLE, "")
+                .putString(PREF_ARTIST_NAME, "")
+                .putString(PREF_ERROR_MESSAGE, "")
+                .putString(PREF_COVER_ART_PATH, "")
+                .putInt(PREF_PULSE_FRAME, 0)
+                .apply()
+            File(context.cacheDir, ALBUM_ART_CACHE_FILE).delete()
+            MusicRecognizerWidgetReceiver().updateAllWidgets(context, appWidgetManager)
+        }
     }
 }

@@ -47,6 +47,8 @@ import com.metrolist.music.db.entities.SpeedDialItem
 import com.metrolist.music.extensions.toSQLiteQuery
 import timber.log.Timber
 import java.io.File
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Proxy
 import java.text.SimpleDateFormat
 import java.time.Instant
 import java.time.LocalDateTime
@@ -54,14 +56,60 @@ import java.time.ZoneOffset
 import java.util.Date
 import java.util.Locale
 
-class MusicDatabase(
-    private val delegate: InternalDatabase,
-) : DatabaseDao by delegate.dao {
+private class DynamicDaoProxy(
+    initialDelegate: InternalDatabase,
+) {
+    @Volatile
+    var delegate: InternalDatabase = initialDelegate
+
+    val proxy: DatabaseDao =
+        Proxy.newProxyInstance(
+            DatabaseDao::class.java.classLoader,
+            arrayOf(DatabaseDao::class.java),
+        ) { proxyObj, method, args ->
+            if (method.declaringClass == Any::class.java) {
+                return@newProxyInstance when (method.name) {
+                    "equals" -> proxyObj === args?.firstOrNull()
+                    "hashCode" -> System.identityHashCode(proxyObj)
+                    "toString" -> "DynamicDatabaseDao@${Integer.toHexString(System.identityHashCode(proxyObj))}"
+                    else -> method.invoke(delegate.dao, *(args ?: emptyArray()))
+                }
+            }
+            val currentDao = delegate.dao
+            try {
+                if (args == null) {
+                    method.invoke(currentDao)
+                } else {
+                    method.invoke(currentDao, *args)
+                }
+            } catch (e: InvocationTargetException) {
+                throw e.targetException ?: e
+            }
+        } as DatabaseDao
+}
+
+class MusicDatabase private constructor(
+    private val delegateFactory: (() -> InternalDatabase)?,
+    initialDelegate: InternalDatabase,
+    private val daoProxy: DynamicDaoProxy,
+) : DatabaseDao by daoProxy.proxy {
+    constructor(
+        delegate: InternalDatabase,
+        reopenFactory: (() -> InternalDatabase)? = null,
+    ) : this(reopenFactory, delegate, DynamicDaoProxy(delegate))
+
+    @Volatile
+    private var delegate: InternalDatabase = initialDelegate
+    private val reopenLock = Any()
+
     val speedDialDao: SpeedDialDao
         get() = delegate.speedDialDao
 
     val openHelper: SupportSQLiteOpenHelper
         get() = delegate.openHelper
+
+    val isOpen: Boolean
+        get() = delegate.isOpen
 
     fun query(block: MusicDatabase.() -> Unit) =
         with(delegate) {
@@ -84,7 +132,25 @@ class MusicDatabase(
             block(this@MusicDatabase)
         }
 
-    fun close() = delegate.close()
+    fun close() {
+        synchronized(reopenLock) {
+            delegate.close()
+            runCatching { delegate.openHelper.close() }
+        }
+    }
+
+    fun reopen(): Boolean =
+        synchronized(reopenLock) {
+            val factory = delegateFactory ?: return false
+            val previous = delegate
+            runCatching { previous.close() }
+            runCatching { previous.openHelper.close() }
+            val fresh = factory()
+            fresh.openHelper.writableDatabase
+            delegate = fresh
+            daoProxy.delegate = fresh
+            true
+        }
 }
 
 @Database(
@@ -169,13 +235,33 @@ abstract class InternalDatabase : RoomDatabase() {
         fun readDatabaseVersion(dbPath: String): Int {
             return try {
                 val file = File(dbPath)
-                if (!file.exists()) return -1
-                android.database.sqlite.SQLiteDatabase.openDatabase(
-                    dbPath,
-                    null,
-                    android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
-                ).use { rawDb ->
-                    rawDb.version
+                if (!file.exists() || file.length() < 100L) return -1
+                val header = ByteArray(100)
+                file.inputStream().use { input ->
+                    var offset = 0
+                    while (offset < header.size) {
+                        val read = input.read(header, offset, header.size - offset)
+                        if (read == -1) break
+                        offset += read
+                    }
+                    if (offset < header.size) return -1
+                }
+                val sqliteMagic = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+                if (!header.copyOfRange(0, sqliteMagic.size).contentEquals(sqliteMagic)) {
+                    return -1
+                }
+                try {
+                    SQLiteDatabase.openDatabase(
+                        dbPath,
+                        null,
+                        SQLiteDatabase.OPEN_READONLY,
+                    ).use { rawDb ->
+                        rawDb.version
+                    }
+                } catch (_: Exception) {
+                    // WAL-mode SQLite files without companion -shm can fail OPEN_READONLY;
+                    // SQLite stores PRAGMA user_version as a big-endian 32-bit int at offset 60.
+                    java.nio.ByteBuffer.wrap(header, 60, 4).int
                 }
             } catch (e: Exception) {
                 Timber.tag("MusicDatabase").e(e, "Failed to read database version from $dbPath")
@@ -196,7 +282,7 @@ abstract class InternalDatabase : RoomDatabase() {
                     MIGRATION_21_24,
                     MIGRATION_22_24,
                     MIGRATION_24_25,
-                ).fallbackToDestructiveMigration()
+                )
                 .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
                 .setTransactionExecutor(
                     java.util.concurrent.Executors
@@ -231,7 +317,10 @@ abstract class InternalDatabase : RoomDatabase() {
         }
 
         fun newInstance(context: Context): MusicDatabase =
-            MusicDatabase(delegate = build(context))
+            MusicDatabase(
+                delegate = build(context),
+                reopenFactory = { build(context) },
+            )
 
         fun newInternalDatabaseInstance(context: Context, dbName: String = DB_NAME): InternalDatabase =
             build(context, dbName)
@@ -239,11 +328,13 @@ abstract class InternalDatabase : RoomDatabase() {
     }
 }
 
-private fun applyPragmaSettings(db: SupportSQLiteDatabase) {
+internal fun applyPragmaSettings(db: SupportSQLiteDatabase) {
     try {
-        db.execSQL("PRAGMA busy_timeout = 60000")
+        // busy_timeout and wal_autocheckpoint return result rows on Android SQLite, so execSQL()
+        // throws SQLiteException; use query() and close each cursor explicitly.
+        db.query("PRAGMA busy_timeout = 60000").use { it.moveToFirst() }
         db.execSQL("PRAGMA cache_size = -16000")
-        db.execSQL("PRAGMA wal_autocheckpoint = 1000")
+        db.query("PRAGMA wal_autocheckpoint = 1000").use { it.moveToFirst() }
         db.execSQL("PRAGMA synchronous = NORMAL")
     } catch (e: Exception) {
         Timber.tag("MusicDatabase").e(e, "Failed to set PRAGMA settings")

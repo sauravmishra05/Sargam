@@ -32,9 +32,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import java.util.Locale
 import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -78,7 +88,14 @@ import coil3.toBitmap
 import com.metrolist.music.R
 import com.metrolist.music.lyrics.LyricsTranslationHelper
 import com.metrolist.music.models.MediaMetadata
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.graphics.luminance
 import com.metrolist.music.ui.screens.settings.LyricsPosition
+import com.metrolist.music.ui.theme.liquidGlassCard
+import com.metrolist.music.ui.theme.pressScaleEffect
 import com.metrolist.music.utils.ComposeToImage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -156,16 +173,180 @@ private fun TranslationCard(
     contentColor: Color,
     content: @Composable RowScope.() -> Unit
 ) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = containerColor, contentColor = contentColor),
-        shape = RoundedCornerShape(16.dp),
-        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    Row(
+        modifier = Modifier
+            .liquidGlassCard(
+                shape = RoundedCornerShape(18.dp),
+                backgroundColor = containerColor.copy(alpha = if (isDark) 0.85f else 0.92f),
+                elevation = 0.dp,
+                isDark = isDark,
+            )
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            content = content
+        CompositionLocalProvider(LocalContentColor provides contentColor) {
+            content()
+        }
+    }
+}
+
+internal const val LYRICS_QUICK_OFFSET_STEP_MS = 500
+internal const val LYRICS_OFFSET_MIN_MS = -3000
+internal const val LYRICS_OFFSET_MAX_MS = 3000
+
+@Composable
+internal fun LyricsQuickOffsetPill(
+    lyricsOffsetMs: Int,
+    onOffsetChange: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val haptic = LocalHapticFeedback.current
+    val pillShape = CircleShape
+    val offsetLabel = remember(lyricsOffsetMs) {
+        val seconds = lyricsOffsetMs / 1000.0
+        val sign = if (lyricsOffsetMs > 0) "+" else ""
+        String.format(Locale.US, "%s%.1fs", sign, seconds)
+    }
+
+    val minusCd = stringResource(R.string.lyrics_offset_decrease)
+    val plusCd = stringResource(R.string.lyrics_offset_increase)
+    val resetCd = stringResource(R.string.lyrics_offset_reset)
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .liquidGlassCard(shape = pillShape, elevation = 0.dp, isDark = isDark)
+            .clip(pillShape)
+            .padding(horizontal = 4.dp),
+    ) {
+        val minusInteraction = remember { MutableInteractionSource() }
+        val resetInteraction = remember { MutableInteractionSource() }
+        val plusInteraction = remember { MutableInteractionSource() }
+
+        val canDecrease = lyricsOffsetMs > LYRICS_OFFSET_MIN_MS
+        val canIncrease = lyricsOffsetMs < LYRICS_OFFSET_MAX_MS
+
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(width = 56.dp, height = 48.dp)
+                .clip(CircleShape)
+                .pressScaleEffect(enabled = canDecrease, targetScale = 0.92f, interactionSource = minusInteraction)
+                .clickable(
+                    enabled = canDecrease,
+                    interactionSource = minusInteraction,
+                    role = Role.Button,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOffsetChange((lyricsOffsetMs - LYRICS_QUICK_OFFSET_STEP_MS).coerceIn(LYRICS_OFFSET_MIN_MS, LYRICS_OFFSET_MAX_MS))
+                    },
+                )
+                .semantics { contentDescription = minusCd },
+        ) {
+            Text(
+                text = stringResource(R.string.lyrics_offset_short_minus),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (canDecrease) 0.9f else 0.35f),
+            )
+        }
+
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .clip(CircleShape)
+                .pressScaleEffect(enabled = lyricsOffsetMs != 0, targetScale = 0.94f, interactionSource = resetInteraction)
+                .clickable(
+                    enabled = lyricsOffsetMs != 0,
+                    interactionSource = resetInteraction,
+                    role = Role.Button,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOffsetChange(0)
+                    },
+                )
+                .padding(horizontal = 8.dp)
+                .semantics { contentDescription = resetCd },
+        ) {
+            Text(
+                text = offsetLabel,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = if (lyricsOffsetMs != 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+            )
+        }
+
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(width = 56.dp, height = 48.dp)
+                .clip(CircleShape)
+                .pressScaleEffect(enabled = canIncrease, targetScale = 0.92f, interactionSource = plusInteraction)
+                .clickable(
+                    enabled = canIncrease,
+                    interactionSource = plusInteraction,
+                    role = Role.Button,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOffsetChange((lyricsOffsetMs + LYRICS_QUICK_OFFSET_STEP_MS).coerceIn(LYRICS_OFFSET_MIN_MS, LYRICS_OFFSET_MAX_MS))
+                    },
+                )
+                .semantics { contentDescription = plusCd },
+        ) {
+            Text(
+                text = stringResource(R.string.lyrics_offset_short_plus),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (canIncrease) 0.9f else 0.35f),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun LyricsUnsyncedPacePill(
+    isEnabled: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val haptic = LocalHapticFeedback.current
+    val interaction = remember { MutableInteractionSource() }
+    val label = stringResource(if (isEnabled) R.string.lyrics_auto_pace_on else R.string.lyrics_auto_pace_off)
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .liquidGlassCard(shape = CircleShape, elevation = 0.dp, isDark = isDark)
+            .clip(CircleShape)
+            .pressScaleEffect(targetScale = 0.94f, interactionSource = interaction)
+            .clickable(
+                interactionSource = interaction,
+                role = Role.Switch,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggle()
+                },
+            )
+            .padding(horizontal = 16.dp),
+    ) {
+        Icon(
+            painter = painterResource(if (isEnabled) R.drawable.sync else R.drawable.pause),
+            contentDescription = null,
+            tint = if (isEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = if (isEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
         )
     }
 }
@@ -179,21 +360,60 @@ internal fun LyricsActionOverlay(
     onSyncClick: () -> Unit,
     onCancelSelection: () -> Unit,
     onShareSelection: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    lyricsOffsetMs: Int? = null,
+    onLyricsOffsetChange: ((Int) -> Unit)? = null,
+    showUnsyncedPaceToggle: Boolean = false,
+    isUnsyncedPaceEnabled: Boolean = false,
+    onToggleUnsyncedPace: (() -> Unit)? = null,
 ) {
-    Box(
-        modifier = modifier.padding(bottom = 16.dp),
-        contentAlignment = Alignment.BottomCenter
+    Column(
+        modifier = modifier.padding(bottom = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         AnimatedVisibility(
             visible = !isAutoScrollEnabled && isSynced && !isSelectionModeActive,
             enter = slideInVertically { it } + fadeIn(),
             exit = slideOutVertically { it } + fadeOut()
         ) {
-            FilledTonalButton(onClick = onSyncClick) {
+            val syncInteraction = remember { MutableInteractionSource() }
+            FilledTonalButton(
+                onClick = onSyncClick,
+                interactionSource = syncInteraction,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .pressScaleEffect(targetScale = 0.94f, interactionSource = syncInteraction),
+            ) {
                 Icon(painterResource(R.drawable.sync), stringResource(R.string.auto_scroll), Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.auto_scroll))
+            }
+        }
+
+        AnimatedVisibility(
+            visible = isSynced && !isSelectionModeActive && lyricsOffsetMs != null && onLyricsOffsetChange != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+        ) {
+            if (lyricsOffsetMs != null && onLyricsOffsetChange != null) {
+                LyricsQuickOffsetPill(
+                    lyricsOffsetMs = lyricsOffsetMs,
+                    onOffsetChange = onLyricsOffsetChange,
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = !isSynced && !isSelectionModeActive && showUnsyncedPaceToggle && onToggleUnsyncedPace != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+        ) {
+            if (onToggleUnsyncedPace != null) {
+                LyricsUnsyncedPacePill(
+                    isEnabled = isUnsyncedPaceEnabled,
+                    onToggle = onToggleUnsyncedPace,
+                )
             }
         }
         
@@ -206,12 +426,28 @@ internal fun LyricsActionOverlay(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                FilledTonalButton(onClick = onCancelSelection) {
+                val cancelInteraction = remember { MutableInteractionSource() }
+                val shareInteraction = remember { MutableInteractionSource() }
+                FilledTonalButton(
+                    onClick = onCancelSelection,
+                    interactionSource = cancelInteraction,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .pressScaleEffect(targetScale = 0.94f, interactionSource = cancelInteraction),
+                ) {
                     Icon(painterResource(R.drawable.close), stringResource(R.string.cancel), Modifier.size(20.dp))
                 }
                 FilledTonalButton(
                     onClick = onShareSelection,
-                    enabled = anySelected
+                    enabled = anySelected,
+                    interactionSource = shareInteraction,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .pressScaleEffect(
+                            enabled = anySelected,
+                            targetScale = 0.94f,
+                            interactionSource = shareInteraction,
+                        ),
                 ) {
                     Icon(painterResource(R.drawable.share), stringResource(R.string.share_selected), Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
@@ -230,30 +466,41 @@ internal fun LyricsShareDialog(
     arts: String,
     songId: String,
     onDismiss: () -> Unit,
-    onShareAsImage: () -> Unit
+    onShareAsImage: () -> Unit,
+    onShareAsStoryCard: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val shareLyricsTitle = stringResource(R.string.share_lyrics)
     BasicAlertDialog(onDismissRequest = onDismiss) {
-        Card(
-            shape = MaterialTheme.shapes.medium,
-            elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            modifier = Modifier.padding(16.dp).fillMaxWidth(0.85f)
+        SargamGlassDialogSurface(
+            modifier = Modifier
+                .padding(horizontal = 16.dp)
+                .fillMaxWidth(),
         ) {
-            Column(Modifier.padding(20.dp)) {
-                Text(stringResource(R.string.share_lyrics), fontWeight = FontWeight.Normal, fontSize = 20.sp, color = MaterialTheme.colorScheme.onSurface)
+            Column(Modifier.padding(24.dp)) {
+                Text(
+                    text = shareLyricsTitle,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
                 Spacer(Modifier.height(16.dp))
                 
                 Row(
-                    modifier = Modifier.fillMaxWidth().clickable {
-                        val intent = Intent().apply {
-                            action = Intent.ACTION_SEND
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, "\"$txt\"\n\n$title - $arts\nhttps://music.youtube.com/watch?v=$songId")
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            val intent = Intent().apply {
+                                action = Intent.ACTION_SEND
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, "\"$txt\"\n\n$title - $arts\nhttps://music.youtube.com/watch?v=$songId")
+                            }
+                            context.startActivity(Intent.createChooser(intent, shareLyricsTitle))
+                            onDismiss()
                         }
-                        context.startActivity(Intent.createChooser(intent, context.getString(R.string.share_lyrics)))
-                        onDismiss()
-                    }.padding(vertical = 12.dp),
+                        .padding(horizontal = 8.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(painterResource(R.drawable.share), null, tint = MaterialTheme.colorScheme.primary)
@@ -262,27 +509,65 @@ internal fun LyricsShareDialog(
                 }
                 
                 Row(
-                    modifier = Modifier.fillMaxWidth().clickable {
-                        onShareAsImage()
-                    }.padding(vertical = 12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            onShareAsImage()
+                        }
+                        .padding(horizontal = 8.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(painterResource(R.drawable.share), null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(12.dp))
                     Text(stringResource(R.string.share_as_image), fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface)
                 }
+
+                if (onShareAsStoryCard != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                onShareAsStoryCard()
+                            }
+                            .padding(horizontal = 8.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(painterResource(R.drawable.palette), null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text(stringResource(R.string.share_story_card), fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface)
+                            Text(
+                                text = stringResource(R.string.share_story_card_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
                 
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     horizontalArrangement = Arrangement.End
                 ) {
-                    Text(
-                        text = stringResource(R.string.cancel),
-                        fontSize = 16.sp,
-                        color = MaterialTheme.colorScheme.error,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.clickable { onDismiss() }.padding(vertical = 8.dp, horizontal = 12.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onDismiss() }
+                            .padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.cancel),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
             }
         }
@@ -340,12 +625,12 @@ internal fun LyricsColorPickerDialog(
     }
 
     BasicAlertDialog(onDismissRequest = onDismiss) {
-        Card(shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(20.dp)) {
+        SargamGlassDialogSurface(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.verticalScroll(rememberScrollState()).padding(20.dp)
             ) {
-                Text(stringResource(R.string.customize_colors), style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                Text(stringResource(R.string.customize_colors), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(12.dp))
                 
                 Text(stringResource(R.string.player_background_style), style = MaterialTheme.typography.titleMedium)
@@ -381,34 +666,98 @@ internal fun LyricsColorPickerDialog(
                 
                 Spacer(Modifier.height(18.dp))
                 
-                Text(stringResource(R.string.background_color), style = MaterialTheme.typography.titleMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-                    (pal + listOf(Color(0xFF242424), Color(0xFF121212), Color.White, Color.Black, Color(0xFFF5F5F5))).distinct().take(8).forEach { color ->
-                        Box(Modifier.size(32.dp).background(color, RoundedCornerShape(8.dp)).clickable { previewBackgroundColor = color }.border(2.dp, if (previewBackgroundColor == color) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(8.dp)))
-                    }
-                }
+                val backgroundLabel = stringResource(R.string.background_color)
+                Text(backgroundLabel, style = MaterialTheme.typography.titleMedium)
+                ColorSwatchRow(
+                    colors = (pal + listOf(Color(0xFF242424), Color(0xFF121212), Color.White, Color.Black, Color(0xFFF5F5F5))).distinct().take(8),
+                    selectedColor = previewBackgroundColor,
+                    groupLabel = backgroundLabel,
+                    onSelectColor = { previewBackgroundColor = it },
+                )
                 
-                Text(stringResource(R.string.text_color), style = MaterialTheme.typography.titleMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-                    (pal + listOf(Color.White, Color.Black, Color(0xFF1DB954))).distinct().take(8).forEach { color ->
-                        Box(Modifier.size(32.dp).background(color, RoundedCornerShape(8.dp)).clickable { previewTextColor = color }.border(2.dp, if (previewTextColor == color) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(8.dp)))
-                    }
-                }
+                val textLabel = stringResource(R.string.text_color)
+                Text(textLabel, style = MaterialTheme.typography.titleMedium)
+                ColorSwatchRow(
+                    colors = (pal + listOf(Color.White, Color.Black, Color(0xFF1DB954))).distinct().take(8),
+                    selectedColor = previewTextColor,
+                    groupLabel = textLabel,
+                    onSelectColor = { previewTextColor = it },
+                )
                 
-                Text(stringResource(R.string.secondary_text_color), style = MaterialTheme.typography.titleMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-                    (pal.map { it.copy(alpha = 0.7f) } + listOf(Color.White.copy(alpha = 0.7f), Color.Black.copy(alpha = 0.7f), Color(0xFF1DB954))).distinct().take(8).forEach { color ->
-                        Box(Modifier.size(32.dp).background(color, RoundedCornerShape(8.dp)).clickable { previewSecondaryTextColor = color }.border(2.dp, if (previewSecondaryTextColor == color) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(8.dp)))
-                    }
-                }
+                val secondaryTextLabel = stringResource(R.string.secondary_text_color)
+                Text(secondaryTextLabel, style = MaterialTheme.typography.titleMedium)
+                ColorSwatchRow(
+                    colors = (pal.map { it.copy(alpha = 0.7f) } + listOf(Color.White.copy(alpha = 0.7f), Color.Black.copy(alpha = 0.7f), Color(0xFF1DB954))).distinct().take(8),
+                    selectedColor = previewSecondaryTextColor,
+                    groupLabel = secondaryTextLabel,
+                    onSelectColor = { previewSecondaryTextColor = it },
+                )
                 
                 Spacer(Modifier.height(12.dp))
                 
-                Button(onClick = {
-                    onShare(previewBackgroundColor, previewTextColor, previewSecondaryTextColor, bgStyle)
-                }, Modifier.fillMaxWidth()) {
+                val shareButtonInteraction = remember { MutableInteractionSource() }
+                Button(
+                    onClick = {
+                        onShare(previewBackgroundColor, previewTextColor, previewSecondaryTextColor, bgStyle)
+                    },
+                    interactionSource = shareButtonInteraction,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .pressScaleEffect(targetScale = 0.96f, interactionSource = shareButtonInteraction),
+                ) {
                     Text(stringResource(R.string.share))
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ColorSwatchRow(
+    colors: List<Color>,
+    selectedColor: Color,
+    groupLabel: String,
+    onSelectColor: (Color) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .selectableGroup()
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        colors.forEachIndexed { index, color ->
+            val isSelected = selectedColor == color
+            val description = stringResource(R.string.cd_color_swatch, groupLabel, index + 1)
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .selectable(
+                        selected = isSelected,
+                        role = Role.RadioButton,
+                        onClick = { onSelectColor(color) },
+                    )
+                    .semantics { contentDescription = description },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .background(color, RoundedCornerShape(8.dp))
+                        .border(
+                            width = if (isSelected) 2.5.dp else 1.dp,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                        ),
+                )
             }
         }
     }

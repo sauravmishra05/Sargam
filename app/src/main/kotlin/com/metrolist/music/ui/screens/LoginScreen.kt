@@ -43,28 +43,16 @@ import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.utils.backToMain
 import com.metrolist.music.utils.reportException
 import com.metrolist.music.utils.safeDataStoreEdit
+import com.metrolist.music.utils.setSensitive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 
 import android.webkit.WebResourceRequest
-import java.util.Locale
-
-private fun isTrustedLoginHost(host: String?): Boolean {
-    if (host.isNullOrBlank()) return false
-    val lower = host.lowercase(Locale.US)
-    return lower == "accounts.google.com" ||
-        lower == "music.youtube.com" ||
-        lower == "accounts.youtube.com" ||
-        lower == "myaccount.google.com" ||
-        lower == "consent.youtube.com" ||
-        lower == "consent.google.com" ||
-        lower == "www.youtube.com" ||
-        lower == "m.youtube.com" ||
-        lower.endsWith(".accounts.google.com") ||
-        lower.endsWith(".music.youtube.com")
-}
+import android.webkit.WebSettings
+import androidx.compose.runtime.DisposableEffect
+import com.metrolist.music.utils.IntentSecurityValidator
 
 @SuppressLint("SetJavaScriptEnabled")
 @OptIn(ExperimentalMaterial3Api::class)
@@ -105,7 +93,7 @@ fun LoginScreen(navController: NavController) {
             YouTube
                 .accountInfo()
                 .onSuccess { info ->
-                    Timber.d("Login: Successfully logged in as ${info.name}, restarting app...")
+                    Timber.d("Login: Successfully logged in, restarting app...")
 
                     // Clean up WebView
                     webView?.apply {
@@ -121,12 +109,12 @@ fun LoginScreen(navController: NavController) {
                     // launch intent and exit the process so all services reinitialize cleanly.
                     val saved = withContext(Dispatchers.IO) {
                         context.safeDataStoreEdit { settings ->
-                            settings[InnerTubeCookieKey] = currentCookie
-                            settings[VisitorDataKey] = savedVisitorData
-                            settings[DataSyncIdKey] = savedDataSyncId
+                            settings.setSensitive(InnerTubeCookieKey, currentCookie)
+                            settings.setSensitive(VisitorDataKey, savedVisitorData)
+                            settings.setSensitive(DataSyncIdKey, savedDataSyncId)
                             settings[AccountNameKey] = info.name
-                            settings[AccountEmailKey] = info.email.orEmpty()
-                            settings[AccountChannelHandleKey] = info.channelHandle.orEmpty()
+                            settings.setSensitive(AccountEmailKey, info.email.orEmpty())
+                            settings.setSensitive(AccountChannelHandleKey, info.channelHandle.orEmpty())
                         }
                     }
 
@@ -164,24 +152,29 @@ fun LoginScreen(navController: NavController) {
                             view: WebView,
                             request: WebResourceRequest,
                         ): Boolean {
-                            val host = request.url?.host
-                            if (isTrustedLoginHost(host)) {
-                                return false // Allow navigation within trusted login hosts
+                            val targetUrl = request.url?.toString()
+                            if (IntentSecurityValidator.isTrustedLoginUrl(targetUrl)) {
+                                return false // Allow HTTPS navigation within trusted login hosts
                             }
-                            Timber.w("LoginScreen: Blocking navigation to untrusted host: $host")
-                            return true // Block navigation to external hosts
+                            Timber.w("LoginScreen: Blocking navigation to untrusted URL/host: %s", request.url?.host)
+                            return true // Block navigation to untrusted schemes or external hosts
                         }
 
                         override fun onPageFinished(
                             view: WebView,
                             url: String?,
                         ) {
-                            loadUrl("javascript:Android.onRetrieveVisitorData(window.yt.config_.VISITOR_DATA)")
-                            loadUrl("javascript:Android.onRetrieveDataSyncId(window.yt.config_.DATASYNC_ID)")
+                            if (!IntentSecurityValidator.isTrustedLoginUrl(url)) {
+                                return
+                            }
+                            view.evaluateJavascript(
+                                "try { if (window.yt && window.yt.config_) { Android.onRetrieveVisitorData(window.yt.config_.VISITOR_DATA || ''); Android.onRetrieveDataSyncId(window.yt.config_.DATASYNC_ID || ''); } } catch (e) {}",
+                                null,
+                            )
 
                             // Auto-detect login completion: when the WebView lands on
                             // music.youtube.com with a valid cookie, complete the login.
-                            if (url?.contains("music.youtube.com") == true &&
+                            if (IntentSecurityValidator.isMusicYouTubeLoginCompletionUrl(url) &&
                                 !isCompletingLogin &&
                                 CookieManager.getInstance().getCookie("https://music.youtube.com").orEmpty()
                                     .isNotBlank()
@@ -193,6 +186,9 @@ fun LoginScreen(navController: NavController) {
                     }
                 settings.apply {
                     javaScriptEnabled = true
+                    allowFileAccess = false
+                    allowContentAccess = false
+                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     setSupportZoom(true)
                     builtInZoomControls = true
                     displayZoomControls = false
@@ -220,6 +216,17 @@ fun LoginScreen(navController: NavController) {
             }
         },
     )
+
+    DisposableEffect(Unit) {
+        onDispose {
+            webView?.apply {
+                stopLoading()
+                removeJavascriptInterface("Android")
+                destroy()
+            }
+            webView = null
+        }
+    }
 
     TopAppBar(
         title = { Text(stringResource(R.string.login)) },

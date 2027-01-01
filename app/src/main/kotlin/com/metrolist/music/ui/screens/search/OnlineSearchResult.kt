@@ -7,17 +7,19 @@ package com.metrolist.music.ui.screens.search
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -29,6 +31,7 @@ import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -59,6 +62,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -107,10 +111,11 @@ import com.metrolist.music.ui.component.ChipsRow
 import com.metrolist.music.ui.theme.SargamEmeraldAccent
 import com.metrolist.music.ui.theme.liquidGlassCard
 import com.metrolist.music.ui.theme.pressScaleEffect
-import com.metrolist.music.ui.component.EmptyPlaceholder
 import com.metrolist.music.ui.component.HideOnScrollFAB
 import com.metrolist.music.ui.component.LocalMenuState
 import com.metrolist.music.ui.component.NavigationTitle
+import com.metrolist.music.ui.component.SargamEmptyState
+import com.metrolist.music.ui.component.SargamErrorState
 import com.metrolist.music.ui.component.YouTubeListItem
 import com.metrolist.music.ui.component.shimmer.ListItemPlaceHolder
 import com.metrolist.music.ui.component.shimmer.ShimmerHost
@@ -229,11 +234,11 @@ fun OnlineSearchResult(
         }
     }
 
-    LaunchedEffect(lazyListState) {
+    LaunchedEffect(lazyListState, searchFilter, viewModel.isPaginationError) {
         snapshotFlow {
             lazyListState.layoutInfo.visibleItemsInfo.any { it.key == "loading" }
         }.collect { shouldLoadMore ->
-            if (!shouldLoadMore) return@collect
+            if (!shouldLoadMore || viewModel.isPaginationError) return@collect
             viewModel.loadMore()
         }
     }
@@ -369,14 +374,16 @@ fun OnlineSearchResult(
         )
     }
 
+    val isDark = pureBlack || MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val accentColor = if (isDark) SargamEmeraldAccent else MaterialTheme.colorScheme.primary
+
     Column(
         modifier =
             Modifier
                 .fillMaxSize()
-                .background(if (pureBlack) Color.Black else MaterialTheme.colorScheme.background)
                 .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Top)),
     ) {
-        // Google-style SearchBar with Material 3 design
+        // Liquid Glass SearchBar pill
         OutlinedTextField(
             value = query,
             onValueChange = { newQuery ->
@@ -390,8 +397,14 @@ fun OnlineSearchResult(
                 )
             },
             leadingIcon = {
+                val backInteraction = remember { MutableInteractionSource() }
                 IconButton(
                     onClick = { navController.navigateUp() },
+                    interactionSource = backInteraction,
+                    modifier = Modifier.pressScaleEffect(
+                        targetScale = 0.92f,
+                        interactionSource = backInteraction,
+                    ),
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.arrow_back),
@@ -402,14 +415,20 @@ fun OnlineSearchResult(
             },
             trailingIcon = {
                 if (query.text.isNotEmpty()) {
+                    val clearInteraction = remember { MutableInteractionSource() }
                     IconButton(
                         onClick = {
                             query = TextFieldValue("")
                         },
+                        interactionSource = clearInteraction,
+                        modifier = Modifier.pressScaleEffect(
+                            targetScale = 0.92f,
+                            interactionSource = clearInteraction,
+                        ),
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.close),
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.clear),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -431,14 +450,18 @@ fun OnlineSearchResult(
                 OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = Color.Transparent,
                     unfocusedContainerColor = Color.Transparent,
-                    focusedBorderColor = SargamEmeraldAccent.copy(alpha = 0.5f),
+                    focusedBorderColor = accentColor.copy(alpha = 0.55f),
                     unfocusedBorderColor = Color.Transparent,
                 ),
             modifier =
                 Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .liquidGlassCard(shape = RoundedCornerShape(28.dp), elevation = 4.dp)
+                    .liquidGlassCard(
+                        shape = RoundedCornerShape(28.dp),
+                        elevation = 0.dp,
+                        isDark = isDark,
+                    )
                     .focusRequester(focusRequester)
                     .onFocusChanged { focusState ->
                         if (focusState.isFocused) {
@@ -493,43 +516,11 @@ fun OnlineSearchResult(
                 ) {
                     if (viewModel.isError) {
                         item(key = "search_error") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(32.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center
-                                ) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.offline),
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(48.dp)
-                                    )
-                                    Spacer(modifier = Modifier.height(16.dp))
-                                    Text(
-                                        text = viewModel.errorMessage ?: stringResource(R.string.no_internet_connection),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        textAlign = TextAlign.Center
-                                    )
-                                    Spacer(modifier = Modifier.height(16.dp))
-                                    Button(
-                                        onClick = { viewModel.retry() },
-                                        shape = RoundedCornerShape(20.dp)
-                                    ) {
-                                        Icon(
-                                            painter = painterResource(R.drawable.replay),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(text = stringResource(R.string.retry))
-                                    }
-                                }
-                            }
+                            SargamErrorState(
+                                icon = R.drawable.offline,
+                                message = viewModel.errorMessage ?: stringResource(R.string.no_internet_connection),
+                                onRetry = { viewModel.retry() },
+                            )
                         }
                     } else if (searchFilter == null) {
                         searchSummary?.summaries?.forEach { summary ->
@@ -546,9 +537,9 @@ fun OnlineSearchResult(
 
                         if (searchSummary?.summaries?.isEmpty() == true) {
                             item {
-                                EmptyPlaceholder(
+                                SargamEmptyState(
                                     icon = R.drawable.search,
-                                    text = stringResource(R.string.no_results_found),
+                                    title = stringResource(R.string.no_results_found),
                                 )
                             }
                         }
@@ -560,10 +551,58 @@ fun OnlineSearchResult(
                         )
 
                         if (itemsPage?.continuation != null) {
-                            item(key = "loading") {
-                                ShimmerHost {
-                                    repeat(3) {
-                                        ListItemPlaceHolder()
+                            if (viewModel.isPaginationError) {
+                                item(key = "pagination_error") {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                                            .liquidGlassCard(
+                                                shape = RoundedCornerShape(20.dp),
+                                                borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.35f),
+                                                elevation = 0.dp,
+                                                isDark = isDark,
+                                            )
+                                            .padding(horizontal = 20.dp, vertical = 16.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center,
+                                    ) {
+                                        Text(
+                                            text = viewModel.paginationErrorMessage ?: stringResource(R.string.no_internet_connection),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            textAlign = TextAlign.Center,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Spacer(modifier = Modifier.height(12.dp))
+                                        val retryInteraction = remember { MutableInteractionSource() }
+                                        Button(
+                                            onClick = { viewModel.retryLoadMore() },
+                                            interactionSource = retryInteraction,
+                                            shape = CircleShape,
+                                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .pressScaleEffect(
+                                                    targetScale = 0.95f,
+                                                    interactionSource = retryInteraction,
+                                                ),
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.replay),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(text = stringResource(R.string.retry))
+                                        }
+                                    }
+                                }
+                            } else {
+                                item(key = "loading") {
+                                    ShimmerHost {
+                                        repeat(3) {
+                                            ListItemPlaceHolder()
+                                        }
                                     }
                                 }
                             }
@@ -571,9 +610,9 @@ fun OnlineSearchResult(
 
                         if (itemsPage?.items?.isEmpty() == true) {
                             item {
-                                EmptyPlaceholder(
+                                SargamEmptyState(
                                     icon = R.drawable.search,
-                                    text = stringResource(R.string.no_results_found),
+                                    title = stringResource(R.string.no_results_found),
                                 )
                             }
                         }

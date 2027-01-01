@@ -791,13 +791,20 @@ fun SelectionMediaMetadataMenu(
                                     },
                                     onClick = {
                                         onDismiss()
-                                        var i = 0
-                                        currentItems.forEach { cur ->
-                                            if (playerConnection.player.availableCommands.contains(
-                                                    Player.COMMAND_CHANGE_MEDIA_ITEMS,
-                                                )
-                                            ) {
-                                                playerConnection.player.removeMediaItem(cur.firstPeriodIndex - i++)
+                                        val player = playerConnection.getPlayerOrNull()
+                                        if (player != null) {
+                                            var i = 0
+                                            currentItems.forEach { cur ->
+                                                if (player.availableCommands.contains(
+                                                        Player.COMMAND_CHANGE_MEDIA_ITEMS,
+                                                    )
+                                                ) {
+                                                    val targetIndex = cur.firstPeriodIndex - i
+                                                    if (targetIndex in 0 until player.mediaItemCount) {
+                                                        player.removeMediaItem(targetIndex)
+                                                        i++
+                                                    }
+                                                }
                                             }
                                         }
                                         clearAction()

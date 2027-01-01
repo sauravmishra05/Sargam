@@ -89,13 +89,14 @@ object DeepLService {
                         continue
                     }
                     
-                    val errorMsg = try {
+                    val rawErrorMsg = try {
                         JSONObject(responseBody ?: "").optString("message") 
                             ?: "HTTP ${response.code}: ${response.message}"
                     } catch (e: Exception) {
                         "HTTP ${response.code}: ${response.message}"
                     }
-                    return@withContext Result.failure(Exception("Translation failed: $errorMsg"))
+                    val safeErrorMsg = OpenRouterService.sanitizeErrorMessage(rawErrorMsg) ?: "HTTP ${response.code}"
+                    return@withContext Result.failure(Exception("Translation failed: $safeErrorMsg"))
                 }
 
                 if (responseBody == null) {
@@ -124,7 +125,9 @@ object DeepLService {
                 }
             } catch (e: Exception) {
                 if (currentAttempt == maxRetries - 1) {
-                    return@withContext Result.failure(e)
+                    return@withContext Result.failure(
+                        Exception(OpenRouterService.sanitizeErrorMessage(e.message) ?: "Translation failed", e)
+                    )
                 }
             }
             currentAttempt++

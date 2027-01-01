@@ -17,7 +17,7 @@ import com.metrolist.music.constants.HideExplicitKey
 import com.metrolist.music.constants.HideVideoSongsKey
 import com.metrolist.music.models.ItemsPage
 import com.metrolist.music.utils.dataStore
-import com.metrolist.music.utils.get
+import com.metrolist.music.utils.getSuspend
 import com.metrolist.music.utils.reportException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -33,40 +33,45 @@ constructor(
     @ApplicationContext val context: Context,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
-    private val browseId = savedStateHandle.get<String>("browseId")!!
+    private val browseId = savedStateHandle.get<String>("browseId").orEmpty()
     private val params = savedStateHandle.get<String>("params")
 
     val title = MutableStateFlow("")
     val itemsPage = MutableStateFlow<ItemsPage?>(null)
 
     init {
-        viewModelScope.launch {
-            YouTube
-                .artistItems(
-                    BrowseEndpoint(
-                        browseId = browseId,
-                        params = params,
-                    ),
-                )                .onSuccess { artistItemsPage ->
-                    val resolvedItems = YouTube.resolveArtistIds(artistItemsPage.items)
-                    val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-                    val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
-                    title.value = artistItemsPage.title
-                    itemsPage.value =
-                        ItemsPage(
-                            items = resolvedItems
-                                .distinctBy { it.id }
-                                .filterExplicit(hideExplicit)
-                                .filterVideoSongs(hideVideoSongs),
-                            continuation = artistItemsPage.continuation,
-                        )
-                }.onFailure {
-                    reportException(it)
-                }
+        if (browseId.isBlank()) {
+            itemsPage.value = ItemsPage(emptyList(), null)
+        } else {
+            viewModelScope.launch {
+                YouTube
+                    .artistItems(
+                        BrowseEndpoint(
+                            browseId = browseId,
+                            params = params,
+                        ),
+                    ).onSuccess { artistItemsPage ->
+                        val resolvedItems = YouTube.resolveArtistIds(artistItemsPage.items)
+                        val hideExplicit = context.dataStore.getSuspend(HideExplicitKey, false)
+                        val hideVideoSongs = context.dataStore.getSuspend(HideVideoSongsKey, false)
+                        title.value = artistItemsPage.title
+                        itemsPage.value =
+                            ItemsPage(
+                                items = resolvedItems
+                                    .distinctBy { it.id }
+                                    .filterExplicit(hideExplicit)
+                                    .filterVideoSongs(hideVideoSongs),
+                                continuation = artistItemsPage.continuation,
+                            )
+                    }.onFailure {
+                        reportException(it)
+                    }
+            }
         }
     }
 
     fun loadMore() {
+        if (browseId.isBlank()) return
         viewModelScope.launch {
             val oldItemsPage = itemsPage.value ?: return@launch
             val continuation = oldItemsPage.continuation ?: return@launch
@@ -74,8 +79,8 @@ constructor(
                 .artistItemsContinuation(continuation)
                 .onSuccess { artistItemsContinuationPage ->
                     val resolvedItems = YouTube.resolveArtistIds(artistItemsContinuationPage.items)
-                    val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-                    val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
+                    val hideExplicit = context.dataStore.getSuspend(HideExplicitKey, false)
+                    val hideVideoSongs = context.dataStore.getSuspend(HideVideoSongsKey, false)
                     itemsPage.update {
                         ItemsPage(
                             items =

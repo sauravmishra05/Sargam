@@ -123,9 +123,9 @@ fun LibrarySearchEmptyPlaceholder(
     icon: Int = R.drawable.search,
     text: String? = null,
 ) {
-    EmptyPlaceholder(
+    SargamEmptyState(
         icon = icon,
-        text = text ?: stringResource(R.string.no_results_found),
+        title = text ?: stringResource(R.string.no_results_found),
         modifier = modifier,
     )
 }

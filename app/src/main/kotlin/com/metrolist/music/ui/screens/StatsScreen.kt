@@ -32,7 +32,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.TopAppBar
+import com.metrolist.music.ui.component.SargamEmptyState
+import com.metrolist.music.ui.component.SargamTopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -70,13 +71,13 @@ import com.metrolist.music.R
 import com.metrolist.music.constants.CONTENT_TYPE_ARTIST
 import com.metrolist.music.constants.InnerTubeCookieKey
 import com.metrolist.music.constants.StatPeriod
+import com.metrolist.music.constants.buildYearlyStatsChips
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.playback.queues.YouTubeQueue
 import com.metrolist.music.ui.component.ArtistListItem
 import com.metrolist.music.ui.component.ChoiceChipsRow
-import com.metrolist.music.ui.component.EmptyPlaceholder
 import com.metrolist.music.ui.component.HideOnScrollFAB
 import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.component.LocalAlbumsGrid
@@ -278,26 +279,7 @@ fun StatsScreen(
             emptyList()
         }
 
-    val yearlyDates =
-        if (currentDate != null && firstEvent != null) {
-            generateSequence(
-                currentDate
-                    .plusYears(1)
-                    .withDayOfYear(1)
-                    .minusDays(1),
-            ) { it.minusYears(1) }
-                .takeWhile {
-                    it.isAfter(
-                        firstEvent
-                            ?.event
-                            ?.timestamp,
-                    )
-                }.mapIndexed { index, date ->
-                    Pair(index, "${date.year}")
-                }.toList()
-        } else {
-            emptyList()
-        }
+    val yearlyDates = buildYearlyStatsChips(currentDate, firstEvent?.event?.timestamp)
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -646,9 +628,9 @@ fun StatsScreen(
             }
             if (query.text.isNotEmpty() && filteredArtists.isEmpty()) {
                 item(key = "no_result") {
-                    EmptyPlaceholder(
+                    SargamEmptyState(
                         icon = R.drawable.search,
-                        text = stringResource(R.string.no_results_found),
+                        title = stringResource(R.string.no_results_found),
                     )
                 }
             }
@@ -671,7 +653,7 @@ fun StatsScreen(
         }
     }
 
-    TopAppBar(
+    SargamTopAppBar(
         title = {
             if (inSelectMode) {
                 Text(pluralStringResource(R.plurals.n_selected, selection.size, selection.size))

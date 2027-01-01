@@ -187,7 +187,7 @@ object LocalAudioScanner {
 
                     val displayName = if (!rawDisplayName.isNullOrBlank()) rawDisplayName else ""
                     if (!isSupportedAudioFormat(rawMimeType, displayName)) {
-                        Timber.tag(TAG).d("Skipping unsupported AIFF local file id=$id name=$displayName mime=$rawMimeType")
+                        Timber.tag(TAG).d("Skipping unsupported AIFF local file id=$id mime=$rawMimeType")
                         continue
                     }
                     val title = if (!rawTitle.isNullOrBlank()) rawTitle else if (displayName.isNotBlank()) displayName.substringBeforeLast('.') else "Track #$id"

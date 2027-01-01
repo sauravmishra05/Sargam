@@ -32,16 +32,20 @@ import com.metrolist.music.extensions.togglePlayPause
 import com.metrolist.music.playback.MusicService.MusicBinder
 import com.metrolist.music.playback.queues.Queue
 import com.metrolist.music.utils.dataStore
-import com.metrolist.music.utils.get
 import com.metrolist.music.utils.reportException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.time.LocalDate
 import java.time.LocalTime
@@ -62,31 +66,11 @@ class PlayerConnection(
     val service = binder.service
     private val playerReadinessFlow = service.isPlayerReady
 
-    private fun getPlayerSafe(): ExoPlayer {
-        check(playerReadinessFlow.value) {
-            "Player not yet initialized in MusicService; " +
-                "service.isPlayerReady=${playerReadinessFlow.value}"
-        }
-        return try {
-            service.player
-        } catch (e: UninitializedPropertyAccessException) {
-            throw IllegalStateException(
-                "MusicService.player field not initialized despite isPlayerReady=true; " +
-                    "possible race condition in service startup",
-                e,
-            )
-        }
-    }
+    private fun getPlayerSafe(): ExoPlayer =
+        resolvePlayerSafe(playerReadinessFlow.value) { service.player }
 
-    private fun getPlayerOrNull(): ExoPlayer? =
-        try {
-            if (!playerReadinessFlow.value) return null
-            service.player
-        } catch (_: UninitializedPropertyAccessException) {
-            null
-        } catch (_: NullPointerException) {
-            null
-        }
+    internal fun getPlayerOrNull(): ExoPlayer? =
+        resolvePlayerOrNull(playerReadinessFlow.value) { service.player }
 
     val player: ExoPlayer
         get() = getPlayerSafe()
@@ -116,6 +100,24 @@ class PlayerConnection(
             Triple(Player.STATE_IDLE, false, false)
         }
 
+    private data class SleepTimerConfig(
+        val enabled: Boolean = false,
+        val repeat: String = "daily",
+        val startTime: String = "09:00",
+        val endTime: String = "23:00",
+        val defaultMinutes: Int = 30,
+        val customDays: String = "0,1,2,3,4",
+        val dayTimes: String = "",
+    )
+
+    @Volatile
+    private var sleepTimerConfig = SleepTimerConfig()
+
+    @Volatile
+    private var sleepTimerConfigLoaded = false
+
+    private val connectionScope = scope
+
     init {
         Timber.tag(TAG).d("PlayerConnection init: playerReady=${playerReadinessFlow.value}")
 
@@ -138,6 +140,26 @@ class PlayerConnection(
                     Timber.tag(TAG).d("Service player initialization detected by PlayerConnection")
                 }
             }
+        }
+
+        // Observe sleep timer config asynchronously so playback callbacks never block the main thread.
+        scope.launch(Dispatchers.IO) {
+            service.applicationContext.dataStore.data
+                .map { prefs ->
+                    SleepTimerConfig(
+                        enabled = prefs[SleepTimerEnabledKey] ?: false,
+                        repeat = prefs[SleepTimerRepeatKey] ?: "daily",
+                        startTime = prefs[SleepTimerStartTimeKey] ?: "09:00",
+                        endTime = prefs[SleepTimerEndTimeKey] ?: "23:00",
+                        defaultMinutes = (prefs[SleepTimerDefaultKey] ?: 30f).roundToInt(),
+                        customDays = prefs[SleepTimerCustomDaysKey] ?: "0,1,2,3,4",
+                        dayTimes = prefs[SleepTimerDayTimesKey] ?: "",
+                    )
+                }.distinctUntilChanged()
+                .collect { config ->
+                    sleepTimerConfig = config
+                    sleepTimerConfigLoaded = true
+                }
         }
 
         Timber.tag(TAG).d("PlayerConnection state flows initialized successfully")
@@ -484,8 +506,30 @@ class PlayerConnection(
     }
 
     private fun checkAndStartAutomaticSleepTimer(): Boolean {
+        if (!sleepTimerConfigLoaded) {
+            connectionScope.launch(Dispatchers.IO) {
+                val prefs = runCatching { service.applicationContext.dataStore.data.first() }.getOrNull() ?: return@launch
+                sleepTimerConfig = SleepTimerConfig(
+                    enabled = prefs[SleepTimerEnabledKey] ?: false,
+                    repeat = prefs[SleepTimerRepeatKey] ?: "daily",
+                    startTime = prefs[SleepTimerStartTimeKey] ?: "09:00",
+                    endTime = prefs[SleepTimerEndTimeKey] ?: "23:00",
+                    defaultMinutes = (prefs[SleepTimerDefaultKey] ?: 30f).roundToInt(),
+                    customDays = prefs[SleepTimerCustomDaysKey] ?: "0,1,2,3,4",
+                    dayTimes = prefs[SleepTimerDayTimesKey] ?: "",
+                )
+                sleepTimerConfigLoaded = true
+                withContext(Dispatchers.Main) {
+                    if (playWhenReady.value) {
+                        checkAndStartAutomaticSleepTimer()
+                    }
+                }
+            }
+            return false
+        }
         return try {
-            val sleepTimerEnabled = service.applicationContext.dataStore.get(SleepTimerEnabledKey) ?: false
+            val config = sleepTimerConfig
+            val sleepTimerEnabled = config.enabled
             Timber.tag(TAG).d("✓ Sleep Timer Check: enabled=$sleepTimerEnabled")
 
             if (!sleepTimerEnabled) {
@@ -498,12 +542,12 @@ class PlayerConnection(
                 return false
             }
 
-            val sleepTimerRepeat = service.applicationContext.dataStore.get(SleepTimerRepeatKey) ?: "daily"
-            val sleepTimerStartTime = service.applicationContext.dataStore.get(SleepTimerStartTimeKey) ?: "09:00"
-            val sleepTimerEndTime = service.applicationContext.dataStore.get(SleepTimerEndTimeKey) ?: "23:00"
-            val sleepTimerDefaultMinutes = (service.applicationContext.dataStore.get(SleepTimerDefaultKey) ?: 30f).roundToInt()
-            val sleepTimerCustomDaysStr = service.applicationContext.dataStore.get(SleepTimerCustomDaysKey) ?: "0,1,2,3,4"
-            val sleepTimerDayTimesStr = service.applicationContext.dataStore.get(SleepTimerDayTimesKey) ?: ""
+            val sleepTimerRepeat = config.repeat
+            val sleepTimerStartTime = config.startTime
+            val sleepTimerEndTime = config.endTime
+            val sleepTimerDefaultMinutes = config.defaultMinutes
+            val sleepTimerCustomDaysStr = config.customDays
+            val sleepTimerDayTimesStr = config.dayTimes
 
             Timber
                 .tag(
@@ -653,15 +697,23 @@ class PlayerConnection(
     }
 
     private fun updateCanSkipPreviousAndNext() {
-        if (!player.currentTimeline.isEmpty) {
-            val window =
-                player.currentTimeline.getWindow(player.currentMediaItemIndex, Timeline.Window())
-            canSkipPrevious.value = player.isCommandAvailable(COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) ||
+        val activePlayer =
+            getPlayerOrNull() ?: run {
+                canSkipPrevious.value = false
+                canSkipNext.value = false
+                return
+            }
+        val timeline = activePlayer.currentTimeline
+        val index = activePlayer.currentMediaItemIndex
+        if (isValidTimelineWindowIndex(timeline.isEmpty, timeline.windowCount, index)) {
+            val window = timeline.getWindow(index, Timeline.Window())
+            canSkipPrevious.value =
+                activePlayer.isCommandAvailable(COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) ||
                 !window.isLive ||
-                player.isCommandAvailable(COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
-            canSkipNext.value = window.isLive &&
-                window.isDynamic ||
-                player.isCommandAvailable(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                activePlayer.isCommandAvailable(COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+            canSkipNext.value =
+                (window.isLive && window.isDynamic) ||
+                activePlayer.isCommandAvailable(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
         } else {
             canSkipPrevious.value = false
             canSkipNext.value = false
@@ -678,3 +730,42 @@ class PlayerConnection(
         }
     }
 }
+
+internal fun <T : Any> resolvePlayerSafe(
+    isPlayerReady: Boolean,
+    playerProvider: () -> T,
+): T {
+    check(isPlayerReady) {
+        "Player not yet initialized in MusicService; " +
+            "service.isPlayerReady=$isPlayerReady"
+    }
+    return try {
+        playerProvider()
+    } catch (e: UninitializedPropertyAccessException) {
+        throw IllegalStateException(
+            "MusicService.player field not initialized despite isPlayerReady=true; " +
+                "possible race condition in service startup",
+            e,
+        )
+    }
+}
+
+internal fun <T : Any> resolvePlayerOrNull(
+    isPlayerReady: Boolean,
+    playerProvider: () -> T,
+): T? {
+    if (!isPlayerReady) return null
+    return try {
+        playerProvider()
+    } catch (_: UninitializedPropertyAccessException) {
+        null
+    } catch (_: NullPointerException) {
+        null
+    }
+}
+
+internal fun isValidTimelineWindowIndex(
+    timelineIsEmpty: Boolean,
+    windowCount: Int,
+    currentMediaItemIndex: Int,
+): Boolean = !timelineIsEmpty && currentMediaItemIndex in 0 until windowCount

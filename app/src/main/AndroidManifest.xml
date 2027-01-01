@@ -82,6 +82,14 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
 
+            <!-- Launcher Shortcuts -->
+            <intent-filter>
+                <action android:name="com.metrolist.music.action.SEARCH" />
+                <action android:name="com.metrolist.music.action.LIBRARY" />
+                <action android:name="com.metrolist.music.action.LIKED_SONGS" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+
             <!-- Listen Together invite link -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
@@ -92,6 +100,18 @@
                 <data android:scheme="https" />
                 <data android:host="metrolist.cc" />
                 <data android:pathPrefix="/listen" />
+            </intent-filter>
+
+            <!-- Custom scheme Listen Together invite link (sargam://listen) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data
+                    android:scheme="sargam"
+                    android:host="listen" />
             </intent-filter>
 
             <!-- Youtube filter -->
@@ -180,6 +200,9 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity-alias>
 
         <activity-alias
@@ -194,6 +217,9 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity-alias>
 
         <activity
@@ -339,7 +365,8 @@
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="com.metrolist.music.widget.TURNTABLE_PLAY_PAUSE" />
-                <action android:name="com.metrolist.music.widget.TURNTABLE_LIKE" />
+                <action android:name="com.metrolist.music.widget.TURNTABLE_NEXT" />
+                <action android:name="com.metrolist.music.widget.TURNTABLE_PREVIOUS" />
                 <action android:name="com.metrolist.music.widget.UPDATE_TURNTABLE_WIDGET" />
             </intent-filter>
 
@@ -379,6 +406,16 @@
             android:name=".recognition.RecognitionForegroundService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+
+        <service
+            android:name=".sync.CloudSyncJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <service
+            android:name=".utils.UpdateCheckJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <!-- Music Recognizer Quick Settings Tile -->
         <service

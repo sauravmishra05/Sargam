@@ -111,6 +111,10 @@ object DiscordRpcManager {
         _lastError.value = null
     }
 
+    private val initLock = Any()
+    @Volatile
+    private var eventCollectionJob: Job? = null
+
     private val discordExceptionHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, t ->
         Timber.tag("DiscordRpcManager").w(t, "Exception in Discord RPC scope")
     }
@@ -129,31 +133,55 @@ object DiscordRpcManager {
             externalScope = scope,
         )
 
+    fun isConfigured(): Boolean = appId.toLongOrNull()?.let { it > 0L } == true
+
     private fun startEventCollection() {
-        scope.launch {
+        eventCollectionJob?.cancel()
+        eventCollectionJob = scope.launch {
             gateway.events.collect { event -> handleGatewayEvent(event) }
         }
     }
 
+    internal suspend fun handleGatewayEventForTest(event: GatewayEvent) {
+        handleGatewayEvent(event)
+    }
+
+    internal fun setReadyForTest(ready: Boolean, authorized: Boolean = ready, token: String? = null) {
+        _ready = ready
+        _authorized = authorized
+        if (token != null) {
+            accessToken = token
+            _accessTokenFlow.value = token
+        }
+        _connectionStatus.value = if (ready) Status.Connected else Status.Disconnected
+    }
+
     fun init(context: Context) {
-        DiscordTokenStore.init(context.applicationContext)
-        if (initialized && scope.isActive) {
-            Timber.tag(TAG).i("init: already initialized and active, skipping")
+        synchronized(initLock) {
+            DiscordTokenStore.init(context.applicationContext)
+            if (initialized && scope.isActive) {
+                Timber.tag(TAG).i("init: already initialized and active, skipping")
+                return
+            }
+            if (!scope.isActive) {
+                Timber.tag(TAG).i("init: recreating scope after previous destroy")
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + discordExceptionHandler)
+                gateway = createGateway(scope)
+            }
+            initialized = true
+            _connectionStatus.value = Status.Disconnected
+            startEventCollection()
+            Timber.tag(TAG).i("init: token store initialized, scheduling auto-rehydrate")
+        }
+
+        if (!isConfigured()) {
+            Timber.tag(TAG).w("init: Discord appId not configured, skipping auto-rehydrate")
             return
         }
-        if (!scope.isActive) {
-            Timber.tag(TAG).i("init: recreating scope after previous destroy")
-            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + discordExceptionHandler)
-            gateway = createGateway(scope)
-        }
-        initialized = true
-        _connectionStatus.value = Status.Disconnected
-        startEventCollection()
-        Timber.tag(TAG).i("init: token store initialized, scheduling auto-rehydrate")
 
         scope.launch {
             val saved = DiscordTokenStore.retrieveSuspend()
-            if (!saved.isNullOrEmpty()) {
+            if (!saved.isNullOrBlank()) {
                 Timber.tag(TAG).i("init: found persisted token, reconnecting")
                 reconnectWithToken(saved)
             } else {
@@ -163,12 +191,20 @@ object DiscordRpcManager {
     }
 
     fun authorize(activity: Activity, onComplete: (Boolean) -> Unit) {
-        if (authorizeInProgress) {
-            Timber.tag(TAG).w("authorize: already in progress, ignoring double-tap")
+        if (!isConfigured()) {
+            Timber.tag(TAG).w("authorize: Discord appId is not configured")
+            _lastError.value = "discord_error_not_configured"
             scope.launch(Dispatchers.Main) { onComplete(false) }
             return
         }
-        authorizeInProgress = true
+        synchronized(initLock) {
+            if (authorizeInProgress) {
+                Timber.tag(TAG).w("authorize: already in progress, ignoring double-tap")
+                scope.launch(Dispatchers.Main) { onComplete(false) }
+                return
+            }
+            authorizeInProgress = true
+        }
 
         fun completeWith(success: Boolean) {
             scope.launch(Dispatchers.Main) { onComplete(success) }
@@ -177,15 +213,19 @@ object DiscordRpcManager {
         if (_ready && _authorized) {
             Timber.tag(TAG).d("authorize: short-circuit — already ready and authorized")
             authorizeInProgress = false
-            scope.launch(Dispatchers.Main) { onComplete(true) }
+            completeWith(true)
             return
         }
-        if (_authorized) {
+        val existingToken = accessToken?.takeIf { it.isNotBlank() }
+        if (_authorized && existingToken != null) {
             Timber.tag(TAG).d("authorize: short-circuit — authorized but not ready, reconnecting")
             authorizeInProgress = false
-            reconnectWithToken(accessToken ?: "")
-            scope.launch(Dispatchers.Main) { onComplete(true) }
+            reconnectWithToken(existingToken)
+            completeWith(true)
             return
+        }
+        if (_authorized && existingToken == null) {
+            _authorized = false
         }
 
         _connectionStatus.value = Status.Authorizing
@@ -212,15 +252,25 @@ object DiscordRpcManager {
                     completeWith(true)
                 } catch (e: Throwable) {
                     Timber.tag(TAG).e(e, "authorize: gateway connect/identify failed")
-                    _lastError.value = "discord_error_loopback_timeout"
+                    _lastError.value = "discord_error_network"
                     _connectionStatus.value = Status.Disconnected
                     _ready = false
                     _authorized = false
                     completeWith(false)
                 }
+            } catch (e: DiscordAuthException.NotConfigured) {
+                Timber.tag(TAG).w(e, "authorize: Discord not configured")
+                _lastError.value = "discord_error_not_configured"
+                _connectionStatus.value = Status.Disconnected
+                completeWith(false)
+            } catch (e: DiscordAuthException.AuthorizationTimedOut) {
+                Timber.tag(TAG).i("authorize: authorization timed out")
+                _lastError.value = "discord_error_loopback_timeout"
+                _connectionStatus.value = Status.Disconnected
+                completeWith(false)
             } catch (e: DiscordAuthException.UserCancelled) {
                 Timber.tag(TAG).i("authorize: user cancelled")
-                _lastError.value = "discord_error_loopback_timeout"
+                _lastError.value = null
                 _connectionStatus.value = Status.Disconnected
                 completeWith(false)
             } catch (e: DiscordAuthException.StateMismatch) {
@@ -230,7 +280,7 @@ object DiscordRpcManager {
                 completeWith(false)
             } catch (e: DiscordAuthException.NetworkFailure) {
                 Timber.tag(TAG).e(e, "authorize: network failure")
-                _lastError.value = "discord_error_loopback_timeout"
+                _lastError.value = "discord_error_network"
                 _connectionStatus.value = Status.Disconnected
                 completeWith(false)
             } catch (e: DiscordAuthException.NoBrowser) {
@@ -245,7 +295,7 @@ object DiscordRpcManager {
                 completeWith(false)
             } catch (e: Throwable) {
                 Timber.tag(TAG).e(e, "authorize: unexpected failure")
-                _lastError.value = "discord_error_loopback_timeout"
+                _lastError.value = "discord_error_network"
                 _connectionStatus.value = Status.Disconnected
                 completeWith(false)
             } finally {
@@ -278,7 +328,7 @@ object DiscordRpcManager {
             conn.disconnect()
 
             if (responseCode !in 200..299) {
-                Timber.tag(TAG).w("fetchCurrentUser: HTTP $responseCode body=$responseBody")
+                Timber.tag(TAG).w("fetchCurrentUser: HTTP %d", responseCode)
                 return null
             }
 
@@ -303,13 +353,14 @@ object DiscordRpcManager {
         songId: String? = null,
         isPlaying: Boolean = true,
         status: PresenceStatus = PresenceStatus.Online,
+        force: Boolean = false,
     ) {
         if (!_ready) {
-            Timber.tag(TAG).w("setActivity: skipping — not ready (name=%s)", activity.name)
+            Timber.tag(TAG).w("setActivity: skipping — not ready")
             return
         }
 
-        val stateChanged = songId != currentSongId || isPlaying != currentIsPlaying ||
+        val stateChanged = force || songId != currentSongId || isPlaying != currentIsPlaying ||
             (activity.largeImage != null && activity.largeImage != lastActivity?.largeImage) ||
             (activity.smallImage != null && activity.smallImage != lastActivity?.smallImage)
 
@@ -464,9 +515,24 @@ object DiscordRpcManager {
             Timber.tag(TAG).w("reconnectWithToken: not initialized, ignoring")
             return
         }
+        if (token.isBlank()) {
+            Timber.tag(TAG).w("reconnectWithToken: blank token, ignoring")
+            _connectionStatus.value = Status.Disconnected
+            return
+        }
+        if (!isConfigured()) {
+            Timber.tag(TAG).w("reconnectWithToken: Discord appId not configured")
+            _lastError.value = "discord_error_not_configured"
+            _connectionStatus.value = Status.Disconnected
+            return
+        }
 
         scope.launch {
             reconnectMutex.withLock {
+                if (_ready && _authorized && accessToken == token && gateway.isConnected()) {
+                    Timber.tag(TAG).d("reconnectWithToken: already connected with same token, skipping")
+                    return@withLock
+                }
                 accessToken = token
                 _accessTokenFlow.value = token
                 DiscordTokenStore.storeAccessToken(token)
@@ -521,7 +587,7 @@ object DiscordRpcManager {
                     gateway.identify("Bearer ${accessToken ?: token}")
                 } catch (e: Throwable) {
                     Timber.tag(TAG).e(e, "reconnectWithToken: connect/identify failed")
-                    _lastError.value = "discord_error_loopback_timeout"
+                    _lastError.value = "discord_error_network"
                     _connectionStatus.value = Status.Disconnected
                 }
             }
@@ -609,7 +675,7 @@ object DiscordRpcManager {
     private suspend fun handleGatewayEvent(event: GatewayEvent) {
         when (event) {
             is GatewayEvent.Ready -> {
-                Timber.tag(TAG).i("gateway: READY (sessionId prefix=%s)", event.sessionId.take(8))
+                Timber.tag(TAG).i("gateway: READY")
                 _ready = true
                 _authorized = true
                 _connectionStatus.value = Status.Connected
@@ -619,7 +685,7 @@ object DiscordRpcManager {
                     val user = fetchCurrentUser(token)
                     _currentUser.value = user
                     if (user != null) {
-                        Timber.tag(TAG).i("gateway READY: fetched user %s", user.username)
+                        Timber.tag(TAG).i("gateway READY: user profile loaded")
                     }
                 }
             }
@@ -632,7 +698,7 @@ object DiscordRpcManager {
             }
             is GatewayEvent.Disconnected -> {
                 Timber.tag(TAG).i("gateway: Disconnected (code=%d, remote=%s, reason=%s)",
-                    event.code, event.remote, event.reason)
+                    event.code, event.remote, DiscordLogRedactor.redact(event.reason))
                 _ready = false
                 _authorized = false
                 _connectionStatus.value = Status.Disconnected

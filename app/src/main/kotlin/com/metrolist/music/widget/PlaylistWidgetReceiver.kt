@@ -9,26 +9,23 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
+import androidx.core.content.ContextCompat
 import com.metrolist.music.MainActivity
 import com.metrolist.music.playback.MusicService
-import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import javax.inject.Inject
 import timber.log.Timber
 
-@AndroidEntryPoint
 class PlaylistWidgetReceiver : AppWidgetProvider() {
-    @Inject
-    lateinit var playlistWidgetManager: PlaylistWidgetManager
 
     override fun onUpdate(
         context: Context,
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray,
     ) {
-        refreshIdleWidgets(appWidgetManager, appWidgetIds)
+        val deps = WidgetDependenciesResolver.resolve(context) ?: return
+        refreshIdleWidgets(deps, appWidgetManager, appWidgetIds)
     }
 
     override fun onAppWidgetOptionsChanged(
@@ -38,7 +35,8 @@ class PlaylistWidgetReceiver : AppWidgetProvider() {
         newOptions: android.os.Bundle,
     ) {
         super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
-        refreshIdleWidget(appWidgetId, newOptions)
+        val deps = WidgetDependenciesResolver.resolve(context) ?: return
+        refreshIdleWidget(deps, appWidgetId, newOptions)
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -46,6 +44,12 @@ class PlaylistWidgetReceiver : AppWidgetProvider() {
 
         when (intent.action) {
             ACTION_PLAY_TARGET -> {
+                val deps = WidgetDependenciesResolver.resolve(context)
+                if (deps != null && !deps.userSessionDataManager.hasActiveWorkspace) {
+                    refreshIdleWidgets(deps)
+                    openTargetInApp(context, intent)
+                    return
+                }
                 val serviceIntent = Intent(context, MusicService::class.java).apply {
                     action = ACTION_PLAY_TARGET
                     putExtra(EXTRA_TARGET_TYPE, intent.getStringExtra(EXTRA_TARGET_TYPE))
@@ -53,18 +57,22 @@ class PlaylistWidgetReceiver : AppWidgetProvider() {
                     putExtra(EXTRA_TARGET_TITLE, intent.getStringExtra(EXTRA_TARGET_TITLE))
                 }
                 try {
-                    context.startService(serviceIntent)
+                    ContextCompat.startForegroundService(context, serviceIntent)
                 } catch (e: Exception) {
                     Timber.tag(TAG).w(e, "Failed to start playlist widget target")
                     openTargetInApp(context, intent)
                 }
             }
 
-            ACTION_UPDATE_WIDGET -> refreshIdleWidgets()
+            ACTION_UPDATE_WIDGET -> {
+                val deps = WidgetDependenciesResolver.resolve(context) ?: return
+                refreshIdleWidgets(deps)
+            }
         }
     }
 
     private fun refreshIdleWidgets(
+        deps: WidgetDependencies,
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray,
     ) {
@@ -72,7 +80,7 @@ class PlaylistWidgetReceiver : AppWidgetProvider() {
         CoroutineScope(Dispatchers.Main).launch {
             try {
                 appWidgetIds.forEach { appWidgetId ->
-                    playlistWidgetManager.updateIdleWidget(
+                    deps.playlistWidgetManager.updateIdleWidget(
                         appWidgetId = appWidgetId,
                         options = appWidgetManager.getAppWidgetOptions(appWidgetId),
                     )
@@ -80,33 +88,37 @@ class PlaylistWidgetReceiver : AppWidgetProvider() {
             } catch (e: Exception) {
                 Timber.tag(TAG).e(e, "Failed to refresh playlist widgets")
             } finally {
-                pendingResult.finish()
+                pendingResult?.finish()
             }
         }
     }
 
-    private fun refreshIdleWidgets() {
+    private fun refreshIdleWidgets(deps: WidgetDependencies) {
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.Main).launch {
             try {
-                playlistWidgetManager.updateIdleWidgets()
+                deps.playlistWidgetManager.updateIdleWidgets()
             } catch (e: Exception) {
                 Timber.tag(TAG).e(e, "Failed to refresh playlist widgets")
             } finally {
-                pendingResult.finish()
+                pendingResult?.finish()
             }
         }
     }
 
-    private fun refreshIdleWidget(appWidgetId: Int, options: android.os.Bundle) {
+    private fun refreshIdleWidget(
+        deps: WidgetDependencies,
+        appWidgetId: Int,
+        options: android.os.Bundle,
+    ) {
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.Main).launch {
             try {
-                playlistWidgetManager.updateIdleWidget(appWidgetId, options)
+                deps.playlistWidgetManager.updateIdleWidget(appWidgetId, options)
             } catch (e: Exception) {
                 Timber.tag(TAG).e(e, "Failed to refresh playlist widget")
             } finally {
-                pendingResult.finish()
+                pendingResult?.finish()
             }
         }
     }

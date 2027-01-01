@@ -371,26 +371,34 @@ constructor(
     database: MusicDatabase,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
-    private val artistId = savedStateHandle.get<String>("artistId")!!
-    val artist =
-        database
-            .artist(artistId)
-            .stateIn(viewModelScope, SharingStarted.Lazily, null)
+    private val artistId = savedStateHandle.get<String>("artistId").orEmpty()
+    val artist: StateFlow<com.metrolist.music.db.entities.Artist?> =
+        if (artistId.isBlank()) {
+            MutableStateFlow<com.metrolist.music.db.entities.Artist?>(null).asStateFlow()
+        } else {
+            database
+                .artist(artistId)
+                .stateIn(viewModelScope, SharingStarted.Lazily, null)
+        }
 
-    val songs =
-        context.dataStore.data
-            .map {
-                Triple(
-                    it[ArtistSongSortTypeKey].toEnum(ArtistSongSortType.CREATE_DATE) to (it[ArtistSongSortDescendingKey]
-                        ?: true),
-                    it[HideExplicitKey] ?: false,
-                    it[HideVideoSongsKey] ?: false
-                )
-            }.distinctUntilChanged()
-            .flatMapLatest { (sortDesc, hideExplicit, hideVideoSongs) ->
-                val (sortType, descending) = sortDesc
-                database.artistSongs(artistId, sortType, descending).map { it.filterExplicit(hideExplicit).filterVideoSongs(hideVideoSongs) }
-            }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+    val songs: StateFlow<List<com.metrolist.music.db.entities.Song>> =
+        if (artistId.isBlank()) {
+            MutableStateFlow<List<com.metrolist.music.db.entities.Song>>(emptyList()).asStateFlow()
+        } else {
+            context.dataStore.data
+                .map {
+                    Triple(
+                        it[ArtistSongSortTypeKey].toEnum(ArtistSongSortType.CREATE_DATE) to (it[ArtistSongSortDescendingKey]
+                            ?: true),
+                        it[HideExplicitKey] ?: false,
+                        it[HideVideoSongsKey] ?: false
+                    )
+                }.distinctUntilChanged()
+                .flatMapLatest { (sortDesc, hideExplicit, hideVideoSongs) ->
+                    val (sortType, descending) = sortDesc
+                    database.artistSongs(artistId, sortType, descending).map { it.filterExplicit(hideExplicit).filterVideoSongs(hideVideoSongs) }
+                }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+        }
 }
 
 @HiltViewModel

@@ -39,7 +39,6 @@ import androidx.compose.ui.unit.sp
 import com.metrolist.music.R
 import com.metrolist.music.ui.screens.wrapped.LocalWrappedManager
 import com.metrolist.music.ui.screens.wrapped.PlaylistCreationState
-import com.metrolist.music.ui.screens.wrapped.WrappedConstants
 import com.metrolist.music.ui.screens.wrapped.components.AnimatedBackground
 import com.metrolist.music.ui.screens.wrapped.components.AutoResizingText
 import com.metrolist.music.ui.screens.wrapped.components.ShapeType
@@ -102,38 +101,58 @@ fun PlaylistPage() {
             )
             Spacer(modifier = Modifier.height(24.dp))
             Text(
-                text = stringResource(R.string.wrapped_playlist_title, WrappedConstants.YEAR),
+                text = stringResource(R.string.wrapped_playlist_title, state.year),
                 style = TextStyle(
                     fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color.White
                 )
             )
-            Spacer(modifier = Modifier.height(48.dp))
-            Button(
-                onClick = {
-                    if (playlistCreationState == PlaylistCreationState.Idle) {
-                        manager.createPlaylist(playlistImageName)
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = state.dateRangeText,
+                style = TextStyle(
+                    fontSize = 14.sp,
+                    color = Color.White.copy(alpha = 0.7f)
+                )
+            )
+            Spacer(modifier = Modifier.height(40.dp))
+            val hasSongs = state.topSongs.isNotEmpty()
+            if (state.isDataReady && !hasSongs) {
+                Text(
+                    text = stringResource(R.string.wrapped_no_data),
+                    style = TextStyle(
+                        fontSize = 16.sp,
+                        color = Color.White.copy(alpha = 0.7f)
+                    )
+                )
+            } else {
+                Button(
+                    onClick = {
+                        if (playlistCreationState == PlaylistCreationState.Idle) {
+                            manager.createPlaylist(playlistImageName)
+                        }
+                    },
+                    enabled = state.isDataReady,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.White),
+                    modifier = Modifier.height(50.dp)
+                ) {
+                    when (playlistCreationState) {
+                        is PlaylistCreationState.Idle -> Text(
+                            text = stringResource(R.string.wrapped_create_playlist),
+                            style = TextStyle(color = Color.Black, fontWeight = FontWeight.Bold)
+                        )
+                        is PlaylistCreationState.Creating -> CircularProgressIndicator(
+                            modifier = Modifier.size(24.dp),
+                            color = Color.Black,
+                            strokeWidth = 2.dp
+                        )
+                        is PlaylistCreationState.Success -> Text(
+                            text = stringResource(R.string.wrapped_playlist_saved),
+                            style = TextStyle(color = Color.Black, fontWeight = FontWeight.Bold)
+                        )
                     }
-                },
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(containerColor = Color.White),
-                modifier = Modifier.height(50.dp)
-            ) {
-                when (playlistCreationState) {
-                    is PlaylistCreationState.Idle -> Text(
-                        text = stringResource(R.string.wrapped_create_playlist),
-                        style = TextStyle(color = Color.Black, fontWeight = FontWeight.Bold)
-                    )
-                    is PlaylistCreationState.Creating -> CircularProgressIndicator(
-                        modifier = Modifier.size(24.dp),
-                        color = Color.Black,
-                        strokeWidth = 2.dp
-                    )
-                    is PlaylistCreationState.Success -> Text(
-                        text = stringResource(R.string.wrapped_playlist_saved),
-                        style = TextStyle(color = Color.Black, fontWeight = FontWeight.Bold)
-                    )
                 }
             }
         }

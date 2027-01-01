@@ -102,6 +102,8 @@ class DiscordGateway(
         }
     }
 
+    fun isConnected(): Boolean = isOpen && webSocket != null
+
     fun close(code: Int = 1000, reason: String? = null) {
         Timber.tag(TAG).i("close: code=%d, reason=%s", code, reason ?: "")
         heartbeatJob?.cancel()
@@ -144,7 +146,7 @@ class DiscordGateway(
     suspend fun resume(sessionId: String, seq: Int, token: String) {
         val frame = buildResumeFrame(sessionId, seq, token)
         send(frame)
-        Timber.tag(TAG).i("resume: RESUME sent (sessionId prefix=%s, seq=%d)", sessionId.take(8), seq)
+        Timber.tag(TAG).i("resume: RESUME sent (seq=%d)", seq)
     }
 
     fun heartbeat(seq: Int) {
@@ -207,18 +209,29 @@ class DiscordGateway(
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (wsId != activeWebSocketId) return
                 Timber.tag(TAG).e(t, "onFailure: response=%s, wsId=%d", response?.code, wsId)
-                if (!openDeferred.isCompleted) {
+                val handshakePending = !openDeferred.isCompleted
+                if (handshakePending) {
                     openDeferred.completeExceptionally(t)
                 }
                 externalScope.launch {
                     val code = response?.code ?: 4000
                     val retryAfter = response?.header("Retry-After")
+                    val safeMessage = DiscordLogRedactor.redact(t.message).ifBlank { "failure" }
                     val reason = if (retryAfter != null) {
-                        "${t.message ?: "failure"};retry_after=$retryAfter"
+                        "$safeMessage;retry_after=$retryAfter"
                     } else {
-                        t.message ?: "failure"
+                        safeMessage
                     }
-                    handleClose(code, reason, remote = false, closedWebSocketId = wsId)
+                    if (handshakePending && !isOpen) {
+                        // Handshake failed before onOpen; connect() already throws back to its caller.
+                        // Emit Disconnected without starting a duplicate background reconnect loop.
+                        this@DiscordGateway.webSocket = null
+                        heartbeatJob?.cancel()
+                        heartbeatJob = null
+                        _events.emit(GatewayEvent.Disconnected(code, reason, remote = false))
+                    } else {
+                        handleClose(code, reason, remote = false, closedWebSocketId = wsId)
+                    }
                 }
             }
         }
@@ -264,8 +277,9 @@ class DiscordGateway(
                             .takeIf { it.isNotEmpty() }
                         _sessionId = sessionId
                         Timber.tag(TAG).d(
-                            "handleFrame: READY parsed (sessionId prefix=%s, resumeUrl=%s)",
-                            sessionId.take(8), resumeUrl?.take(60),
+                            "handleFrame: READY parsed (session=%s, resumeUrl=%s)",
+                            if (sessionId.isNotEmpty()) "[REDACTED]" else "empty",
+                            resumeUrl?.substringBefore('?')?.take(60),
                         )
                         if (resumeUrl != null) setGatewayUrl(resumeUrl)
                         reconnectAttempts = 0
@@ -273,7 +287,7 @@ class DiscordGateway(
                     }
                     "RESUMED" -> {
                         reconnectAttempts = 0
-                        Timber.tag(TAG).d("handleFrame: RESUMED parsed (sessionId prefix=%s)", _sessionId?.take(8))
+                        Timber.tag(TAG).d("handleFrame: RESUMED parsed")
                         _events.emit(GatewayEvent.Resumed(_sessionId.orEmpty()))
                     }
                     else -> {
@@ -370,34 +384,50 @@ class DiscordGateway(
     }
 
     private suspend fun performReconnect(action: ReconnectAction) {
-        try {
-            connect()
-        } catch (e: Throwable) {
-            Timber.tag(TAG).e(e, "performReconnect: connect failed")
-            return
-        }
+        while (true) {
+            try {
+                connect()
+            } catch (e: Throwable) {
+                Timber.tag(TAG).e(e, "performReconnect: connect failed (attempt %d)", reconnectAttempts)
+                if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+                    Timber.tag(TAG).w("performReconnect: max reconnect attempts reached (%d), giving up", MAX_RECONNECT_ATTEMPTS)
+                    _events.emit(
+                        GatewayEvent.Disconnected(4000, "max reconnect attempts", remote = false),
+                    )
+                    return
+                }
+                reconnectAttempts++
+                val backoff = reconnectDelayMs(reconnectAttempts)
+                delay(backoff)
+                continue
+            }
 
-        when (action) {
-            is ReconnectAction.Resume -> {
-                try {
-                    val token = tokenProvider()
-                    resume(action.sessionId, action.seq, token)
-                } catch (e: Throwable) {
-                    Timber.tag(TAG).e(e, "performReconnect: resume failed")
-                    webSocket?.close(1011, "resume failed")
+            when (action) {
+                is ReconnectAction.Resume -> {
+                    try {
+                        val token = tokenProvider()
+                        resume(action.sessionId, action.seq, token)
+                        return
+                    } catch (e: Throwable) {
+                        Timber.tag(TAG).e(e, "performReconnect: resume failed")
+                        webSocket?.close(1011, "resume failed")
+                        return
+                    }
                 }
-            }
-            is ReconnectAction.ReIdentify -> {
-                try {
-                    val token = tokenProvider()
-                    identify(token)
-                } catch (e: Throwable) {
-                    Timber.tag(TAG).e(e, "performReconnect: identify failed")
-                    webSocket?.close(1011, "identify failed")
+                is ReconnectAction.ReIdentify -> {
+                    try {
+                        val token = tokenProvider()
+                        identify(token)
+                        return
+                    } catch (e: Throwable) {
+                        Timber.tag(TAG).e(e, "performReconnect: identify failed")
+                        webSocket?.close(1011, "identify failed")
+                        return
+                    }
                 }
+                is ReconnectAction.SurfaceFatal -> return
+                is ReconnectAction.RefreshAndReIdentify -> return
             }
-            is ReconnectAction.SurfaceFatal -> {}
-            is ReconnectAction.RefreshAndReIdentify -> {}
         }
     }
 

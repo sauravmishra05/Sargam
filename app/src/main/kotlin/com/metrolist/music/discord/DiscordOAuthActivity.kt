@@ -3,6 +3,7 @@ package com.metrolist.music.discord
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import com.metrolist.music.utils.IntentSecurityValidator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeout
@@ -40,10 +41,25 @@ class DiscordOAuthActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Timber.tag(TAG).i("OAuthActivity: onCreate with intent=%s", intent?.action)
+        handleOAuthIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        handleOAuthIntent(intent)
+    }
+
+    private fun handleOAuthIntent(intent: Intent?) {
+        Timber.tag(TAG).i("OAuthActivity: handling intent=%s", intent?.action)
 
         val uri = intent?.data ?: run {
             Timber.tag(TAG).w("OAuthActivity: no URI in intent")
+            finish()
+            return
+        }
+
+        if (!IntentSecurityValidator.isTrustedDiscordOAuthIntent(intent.action, uri.toString())) {
+            Timber.tag(TAG).w("OAuthActivity: rejecting untrusted OAuth callback intent")
             finish()
             return
         }

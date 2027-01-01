@@ -80,9 +80,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import com.metrolist.music.ui.theme.SargamEmeraldAccent
+import com.metrolist.music.ui.theme.pressScaleEffect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboard
@@ -96,6 +102,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.datastore.preferences.core.edit
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder
@@ -233,10 +240,11 @@ fun Queue(
     }
     LaunchedEffect(sleepTimerDefault) { sleepTimerValue = sleepTimerDefault }
     val sleepTimerStopAfterCurrentSong by rememberPreference(SleepTimerStopAfterCurrentSongKey, false)
-    val sleepTimerFadeOut by rememberPreference(SleepTimerFadeOutKey, false)
+    val (sleepTimerFadeOut, onSleepTimerFadeOutChange) = rememberPreference(SleepTimerFadeOutKey, false)
     val sleepTimerEnabled = remember(
         playerConnection.service.sleepTimer?.triggerTime,
-        playerConnection.service.sleepTimer?.pauseWhenSongEnd
+        playerConnection.service.sleepTimer?.pauseWhenSongEnd,
+        playerConnection.service.sleepTimer?.pauseWhenQueueEnd,
     ) {
         playerConnection.service.sleepTimer?.isActive ?: false
     }
@@ -245,11 +253,13 @@ fun Queue(
     LaunchedEffect(sleepTimerEnabled) {
         if (sleepTimerEnabled) {
             while (isActive) {
+                val timer = playerConnection.service.sleepTimer
                 sleepTimerTimeLeft =
-                    if (playerConnection.service.sleepTimer?.pauseWhenSongEnd == true) {
-                        playerConnection.player.duration - playerConnection.player.currentPosition
+                    if (timer?.pauseWhenSongEnd == true || timer?.pauseWhenQueueEnd == true) {
+                        val player = playerConnection.getPlayerOrNull()
+                        resolveRemainingSleepTimeMs(player?.duration, player?.currentPosition)
                     } else {
-                        (playerConnection.service.sleepTimer?.triggerTime ?: 0L) - System.currentTimeMillis()
+                        (timer?.triggerTime ?: 0L) - System.currentTimeMillis()
                     }
                 delay(1000L)
             }
@@ -334,7 +344,7 @@ fun Queue(
                     PlayerQueueButton(
                         icon = R.drawable.shuffle,
                         onClick = {
-                            playerConnection.player.shuffleModeEnabled = !shuffleModeEnabled
+                            playerConnection.getPlayerOrNull()?.shuffleModeEnabled = !shuffleModeEnabled
                         },
                         isActive = shuffleModeEnabled,
                         enabled = !isListenTogetherGuest,
@@ -368,7 +378,7 @@ fun Queue(
                                 else -> R.drawable.repeat
                             },
                         onClick = {
-                            playerConnection.player.toggleRepeatMode()
+                            playerConnection.getPlayerOrNull()?.toggleRepeatMode()
                         },
                         isActive = repeatMode != Player.REPEAT_MODE_OFF,
                         enabled = !isListenTogetherGuest,
@@ -642,10 +652,43 @@ fun Queue(
                                         showSleepTimerDialog = false
                                         playerConnection.service.sleepTimer?.start(
                                             minute = -1,
+                                            stopAfterCurrentSong = false,
+                                            fadeOut = sleepTimerFadeOut,
                                         )
                                     },
                                 ) {
                                     Text(stringResource(R.string.end_of_song))
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        showSleepTimerDialog = false
+                                        playerConnection.service.sleepTimer?.start(
+                                            minute = -2,
+                                            stopAfterCurrentSong = false,
+                                            fadeOut = sleepTimerFadeOut,
+                                        )
+                                    },
+                                ) {
+                                    Text(stringResource(R.string.sleep_timer_end_of_queue))
+                                }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.sleep_timer_fade_out),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    androidx.compose.material3.Switch(
+                                        checked = sleepTimerFadeOut,
+                                        onCheckedChange = onSleepTimerFadeOutChange,
+                                    )
                                 }
                             }
                         }
@@ -660,7 +703,7 @@ fun Queue(
         val mutableQueueWindows = remember { mutableStateListOf<Timeline.Window>() }
         val queueLength =
             remember(queueWindows) {
-                queueWindows.sumOf { it.mediaItem.metadata!!.duration }
+                calculateQueueDurationSeconds(queueWindows)
             }
 
         val coroutineScope = rememberCoroutineScope()
@@ -710,19 +753,22 @@ fun Queue(
                     val safeFrom = (from - headerItems).coerceIn(0, queueWindows.lastIndex)
                     val safeTo = (to - headerItems).coerceIn(0, queueWindows.lastIndex)
 
-                    if (!playerConnection.player.shuffleModeEnabled) {
-                        playerConnection.player.moveMediaItem(safeFrom, safeTo)
-                    } else {
-                        playerConnection.player.setShuffleOrder(
-                            DefaultShuffleOrder(
-                                queueWindows
-                                    .map { it.firstPeriodIndex }
-                                    .toMutableList()
-                                    .move(safeFrom, safeTo)
-                                    .toIntArray(),
-                                System.currentTimeMillis(),
-                            ),
-                        )
+                    val player = playerConnection.getPlayerOrNull()
+                    if (player != null) {
+                        if (!player.shuffleModeEnabled) {
+                            player.moveMediaItem(safeFrom, safeTo)
+                        } else {
+                            player.setShuffleOrder(
+                                DefaultShuffleOrder(
+                                    queueWindows
+                                        .map { it.firstPeriodIndex }
+                                        .toMutableList()
+                                        .move(safeFrom, safeTo)
+                                        .toIntArray(),
+                                    System.currentTimeMillis(),
+                                ),
+                            )
+                        }
                     }
                     dragInfo = null
                 }
@@ -776,7 +822,7 @@ fun Queue(
                     ReorderableItem(
                         state = reorderableState,
                         key = window.uid.hashCode(),
-                    ) {
+                    ) { isDragging ->
                         val currentItem by rememberUpdatedState(window)
                         val isActive = window.uid == currentPlayingUid
                         val dismissBoxState =
@@ -795,25 +841,30 @@ fun Queue(
                                         dv == SwipeToDismissBoxValue.EndToStart
                                 )
                             ) {
-                                processedDismiss = true
-                                playerConnection.player.removeMediaItem(currentItem.firstPeriodIndex)
-                                dismissJob?.cancel()
-                                dismissJob =
-                                    coroutineScope.launch {
-                                        val snackbarResult =
-                                            snackbarHostState.showSnackbar(
-                                                message = removedSongMsg,
-                                                actionLabel = undoStr,
-                                                duration = SnackbarDuration.Short,
-                                            )
-                                        if (snackbarResult == SnackbarResult.ActionPerformed) {
-                                            playerConnection.player.addMediaItem(currentItem.mediaItem)
-                                            playerConnection.player.moveMediaItem(
-                                                mutableQueueWindows.size,
-                                                currentItem.firstPeriodIndex,
-                                            )
+                                val player = playerConnection.getPlayerOrNull()
+                                if (player != null && currentItem.firstPeriodIndex in 0 until player.mediaItemCount) {
+                                    processedDismiss = true
+                                    player.removeMediaItem(currentItem.firstPeriodIndex)
+                                    dismissJob?.cancel()
+                                    dismissJob =
+                                        coroutineScope.launch {
+                                            val snackbarResult =
+                                                snackbarHostState.showSnackbar(
+                                                    message = removedSongMsg,
+                                                    actionLabel = undoStr,
+                                                    duration = SnackbarDuration.Short,
+                                                )
+                                            if (snackbarResult == SnackbarResult.ActionPerformed) {
+                                                playerConnection.getPlayerOrNull()?.let { activePlayer ->
+                                                    activePlayer.addMediaItem(currentItem.mediaItem)
+                                                    activePlayer.moveMediaItem(
+                                                        mutableQueueWindows.size,
+                                                        currentItem.firstPeriodIndex,
+                                                    )
+                                                }
+                                            }
                                         }
-                                    }
+                                }
                             }
                             if (dv == SwipeToDismissBoxValue.Settled) {
                                 processedDismiss = false
@@ -828,13 +879,19 @@ fun Queue(
                             }
                         }
 
+                        val windowMetadata =
+                            remember(window.mediaItem) {
+                                window.mediaItem.resolveQueueMediaMetadata()
+                            }
+                        val isDarkQueue = pureBlack || background.luminance() < 0.5f
+                        val activeRowAccent = if (isDarkQueue) SargamEmeraldAccent else MaterialTheme.colorScheme.primary
                         val content: @Composable () -> Unit = {
                             Row(
                                 horizontalArrangement = Arrangement.Center,
                                 modifier = Modifier.animateItem(),
                             ) {
                                 MediaMetadataListItem(
-                                    mediaMetadata = window.mediaItem.metadata!!,
+                                    mediaMetadata = windowMetadata,
                                     isSelected = false,
                                     isActive = isActive,
                                     isPlaying = isPlaying && isActive,
@@ -850,7 +907,7 @@ fun Queue(
                                                     onClick = {
                                                         menuState.show {
                                                             QueueMenu(
-                                                                mediaMetadata = window.mediaItem.metadata!!,
+                                                                mediaMetadata = windowMetadata,
                                                                 playerBottomSheetState = playerBottomSheetState,
                                                                 onShowDetailsDialog = {
                                                                     window.mediaItem.mediaId.let {
@@ -866,7 +923,7 @@ fun Queue(
                                                 ) {
                                                     Icon(
                                                         painter = painterResource(R.drawable.more_vert),
-                                                        contentDescription = null,
+                                                        contentDescription = stringResource(R.string.more_options),
                                                     )
                                                 }
                                             }
@@ -886,7 +943,27 @@ fun Queue(
                                     modifier =
                                         Modifier
                                             .fillMaxWidth()
-                                            .background(background)
+                                            .then(
+                                                if (isActive || isDragging) {
+                                                    Modifier
+                                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        .clip(RoundedCornerShape(14.dp))
+                                                        .background(
+                                                            if (isDragging) {
+                                                                activeRowAccent.copy(alpha = if (isDarkQueue) 0.18f else 0.14f)
+                                                            } else {
+                                                                activeRowAccent.copy(alpha = if (isDarkQueue) 0.12f else 0.08f)
+                                                            },
+                                                        )
+                                                        .border(
+                                                            width = if (isDragging) 1.dp else 0.5.dp,
+                                                            color = activeRowAccent.copy(alpha = if (isDragging) 0.45f else 0.25f),
+                                                            shape = RoundedCornerShape(14.dp),
+                                                        )
+                                                } else {
+                                                    Modifier.background(background)
+                                                },
+                                            )
                                             .combinedClickable(
                                                 onClick = {
                                                     if (inSelectMode) {
@@ -907,13 +984,15 @@ fun Queue(
                                                                 val mediaId = window.mediaItem.mediaId
                                                                 val navigated = castHandler?.navigateToMediaIfInQueue(mediaId) ?: false
                                                                 if (!navigated) {
-                                                                    playerConnection.player.seekToDefaultPosition(window.firstPeriodIndex)
+                                                                    playerConnection.getPlayerOrNull()?.seekToDefaultPosition(window.firstPeriodIndex)
                                                                 }
                                                             } else {
-                                                                playerConnection.player.seekToDefaultPosition(
-                                                                    window.firstPeriodIndex,
-                                                                )
-                                                                playerConnection.player.playWhenReady = true
+                                                                playerConnection.getPlayerOrNull()?.let { player ->
+                                                                    player.seekToDefaultPosition(
+                                                                        window.firstPeriodIndex,
+                                                                    )
+                                                                    player.playWhenReady = true
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -962,11 +1041,15 @@ fun Queue(
                         items = automix,
                         key = { _, it -> it.mediaId },
                     ) { index, item ->
+                        val itemMetadata =
+                            remember(item) {
+                                item.resolveQueueMediaMetadata()
+                            }
                         Row(
                             horizontalArrangement = Arrangement.Center,
                         ) {
                             MediaMetadataListItem(
-                                mediaMetadata = item.metadata!!,
+                                mediaMetadata = itemMetadata,
                                 trailingContent = {
                                     if (!isListenTogetherGuest) {
                                         IconButton(
@@ -1005,7 +1088,7 @@ fun Queue(
                                             onLongClick = {
                                                 menuState.show {
                                                     QueueMenu(
-                                                        mediaMetadata = item.metadata!!,
+                                                        mediaMetadata = itemMetadata,
                                                         playerBottomSheetState = playerBottomSheetState,
                                                         onShowDetailsDialog = {
                                                             item.mediaId.let {
@@ -1026,6 +1109,20 @@ fun Queue(
             }
         }
 
+        val isDarkSheet = pureBlack || MaterialTheme.colorScheme.background.luminance() < 0.5f
+        val barSurfaceColor =
+            when {
+                pureBlack -> Color.Black
+                isDarkSheet -> Color(0xE0101620)
+                else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f)
+            }
+        val barDividerColor =
+            when {
+                pureBlack -> Color.White.copy(alpha = 0.14f)
+                isDarkSheet -> Color.White.copy(alpha = 0.12f)
+                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+            }
+
         Column(
             modifier =
                 Modifier
@@ -1033,15 +1130,8 @@ fun Queue(
                         indication = null,
                         interactionSource = remember { MutableInteractionSource() },
                     ) { }
-                    .background(
-                        if (pureBlack) {
-                            Color.Black
-                        } else {
-                            MaterialTheme.colorScheme
-                                .secondaryContainer
-                                .copy(alpha = 0.90f)
-                        },
-                    ).windowInsetsPadding(
+                    .background(barSurfaceColor)
+                    .windowInsetsPadding(
                         WindowInsets.systemBars
                             .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
                     ),
@@ -1052,11 +1142,11 @@ fun Queue(
                 modifier =
                     Modifier
                         .height(ListItemHeight)
-                        .padding(horizontal = 12.dp),
+                        .padding(horizontal = 16.dp),
             ) {
                 Text(
                     text = queueTitle.orEmpty(),
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -1070,18 +1160,21 @@ fun Queue(
                     Row {
                         IconButton(
                             onClick = { locked = !locked },
-                            modifier = Modifier.padding(horizontal = 6.dp),
+                            modifier = Modifier.padding(horizontal = 4.dp),
                         ) {
                             Icon(
                                 painter = painterResource(if (locked) R.drawable.lock else R.drawable.lock_open),
-                                contentDescription = null,
+                                contentDescription = stringResource(
+                                    if (locked) R.string.cd_unlock_queue else R.string.cd_lock_queue,
+                                ),
+                                tint = if (locked && isDarkSheet) SargamEmeraldAccent else LocalContentColor.current,
                             )
                         }
                     }
                 }
 
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                     horizontalAlignment = Alignment.End,
                 ) {
                     Text(
@@ -1091,12 +1184,14 @@ fun Queue(
                                 queueWindows.size,
                                 queueWindows.size,
                             ),
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
                     Text(
                         text = makeTimeString(queueLength * 1000L),
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                     )
                 }
             }
@@ -1128,7 +1223,7 @@ fun Queue(
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.close),
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.close),
                         )
                     }
                     Text(
@@ -1163,93 +1258,93 @@ fun Queue(
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.more_vert),
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.more_options),
                             tint = LocalContentColor.current,
                         )
                     }
                 }
             }
-            if (pureBlack) {
-                HorizontalDivider()
-            }
+            HorizontalDivider(thickness = 0.5.dp, color = barDividerColor)
         }
 
         val shuffleModeEnabled by playerConnection.shuffleModeEnabled.collectAsStateWithLifecycle()
 
-        Box(
+        Column(
             modifier =
                 Modifier
-                    .background(
-                        if (pureBlack) {
-                            Color.Black
-                        } else {
-                            MaterialTheme.colorScheme
-                                .secondaryContainer
-                                .copy(alpha = 0.90f)
-                        },
-                    ).fillMaxWidth()
-                    .height(
-                        ListItemHeight +
-                            WindowInsets.systemBars
-                                .asPaddingValues()
-                                .calculateBottomPadding(),
-                    ).align(Alignment.BottomCenter)
+                    .background(barSurfaceColor)
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
                     .clickable {
                         state.collapseSoft()
-                    }.windowInsetsPadding(
+                    }
+                    .windowInsetsPadding(
                         WindowInsets.systemBars
                             .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
-                    ).padding(12.dp),
+                    ),
         ) {
-            IconButton(
-                enabled = !isListenTogetherGuest,
-                modifier = Modifier.align(Alignment.CenterStart),
-                onClick = {
-                    coroutineScope
-                        .launch {
-                            lazyListState.animateScrollToItem(
-                                if (playerConnection.player.shuffleModeEnabled) playerConnection.player.currentMediaItemIndex else 0,
-                            )
-                        }.invokeOnCompletion {
-                            playerConnection.player.shuffleModeEnabled =
-                                !playerConnection.player.shuffleModeEnabled
-                        }
-                },
+            HorizontalDivider(thickness = 0.5.dp, color = barDividerColor)
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(ListItemHeight)
+                        .padding(horizontal = 12.dp),
             ) {
-                val baseAlpha = if (shuffleModeEnabled) 1f else 0.5f
-                val finalAlpha = if (!isListenTogetherGuest) baseAlpha else 0.3f
-                Icon(
-                    painter = painterResource(R.drawable.shuffle),
-                    contentDescription = null,
-                    modifier = Modifier.alpha(finalAlpha),
-                )
-            }
+                IconButton(
+                    enabled = !isListenTogetherGuest,
+                    modifier = Modifier.align(Alignment.CenterStart),
+                    onClick = {
+                        val currentPlayer = playerConnection.getPlayerOrNull() ?: return@IconButton
+                        coroutineScope
+                            .launch {
+                                lazyListState.animateScrollToItem(
+                                    if (currentPlayer.shuffleModeEnabled) currentPlayer.currentMediaItemIndex else 0,
+                                )
+                            }.invokeOnCompletion {
+                                playerConnection.getPlayerOrNull()?.let { player ->
+                                    player.shuffleModeEnabled = !player.shuffleModeEnabled
+                                }
+                            }
+                    },
+                ) {
+                    val baseAlpha = if (shuffleModeEnabled) 1f else 0.5f
+                    val finalAlpha = if (!isListenTogetherGuest) baseAlpha else 0.3f
+                    Icon(
+                        painter = painterResource(R.drawable.shuffle),
+                        contentDescription = stringResource(R.string.shuffle),
+                        tint = if (shuffleModeEnabled && isDarkSheet) SargamEmeraldAccent else LocalContentColor.current,
+                        modifier = Modifier.alpha(finalAlpha),
+                    )
+                }
 
-            Icon(
-                painter = painterResource(R.drawable.expand_more),
-                contentDescription = null,
-                modifier = Modifier.align(Alignment.Center),
-            )
-
-            IconButton(
-                enabled = !isListenTogetherGuest,
-                modifier = Modifier.align(Alignment.CenterEnd),
-                onClick = playerConnection.player::toggleRepeatMode,
-            ) {
-                val baseAlpha = if (repeatMode == Player.REPEAT_MODE_OFF) 0.5f else 1f
-                val finalAlpha = if (!isListenTogetherGuest) baseAlpha else 0.3f
                 Icon(
-                    painter =
-                        painterResource(
-                            when (repeatMode) {
-                                Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ALL -> R.drawable.repeat
-                                Player.REPEAT_MODE_ONE -> R.drawable.repeat_one
-                                else -> throw IllegalStateException()
-                            },
-                        ),
-                    contentDescription = null,
-                    modifier = Modifier.alpha(finalAlpha),
+                    painter = painterResource(R.drawable.expand_more),
+                    contentDescription = stringResource(R.string.close),
+                    modifier = Modifier.align(Alignment.Center),
                 )
+
+                IconButton(
+                    enabled = !isListenTogetherGuest,
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                    onClick = { playerConnection.getPlayerOrNull()?.toggleRepeatMode() },
+                ) {
+                    val baseAlpha = if (repeatMode == Player.REPEAT_MODE_OFF) 0.5f else 1f
+                    val finalAlpha = if (!isListenTogetherGuest) baseAlpha else 0.3f
+                    Icon(
+                        painter =
+                            painterResource(
+                                when (repeatMode) {
+                                    Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ALL -> R.drawable.repeat
+                                    Player.REPEAT_MODE_ONE -> R.drawable.repeat_one
+                                    else -> throw IllegalStateException()
+                                },
+                            ),
+                        contentDescription = stringResource(R.string.repeat),
+                        tint = if (repeatMode != Player.REPEAT_MODE_OFF && isDarkSheet) SargamEmeraldAccent else LocalContentColor.current,
+                        modifier = Modifier.alpha(finalAlpha),
+                    )
+                }
             }
         }
 
@@ -1283,10 +1378,22 @@ private fun PlayerQueueButton(
     textBackgroundColor: Color,
     playerBackground: PlayerBackgroundStyle,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     val buttonModifier =
         Modifier
+            .pressScaleEffect(
+                enabled = enabled,
+                targetScale = 0.92f,
+                interactionSource = interactionSource,
+            )
             .clip(shape)
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = onClick,
+            )
 
     val alphaFactor = if (enabled) 1f else 0.35f
 
@@ -1294,13 +1401,20 @@ private fun PlayerQueueButton(
         if (isActive) {
             modifier.then(buttonModifier.background(textButtonColor)).alpha(alphaFactor)
         } else {
+            val inactiveBg =
+                when (playerBackground) {
+                    PlayerBackgroundStyle.BLUR, PlayerBackgroundStyle.GRADIENT -> Color.White.copy(alpha = 0.08f)
+                    PlayerBackgroundStyle.DEFAULT -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.30f)
+                }
             modifier
                 .then(
-                    buttonModifier.border(
-                        width = 1.dp,
-                        color = textButtonColor.copy(alpha = 0.3f),
-                        shape = shape,
-                    ),
+                    buttonModifier
+                        .background(inactiveBg)
+                        .border(
+                            width = 1.dp,
+                            color = textButtonColor.copy(alpha = 0.28f),
+                            shape = shape,
+                        ),
                 ).alpha(alphaFactor)
         }
 
@@ -1345,4 +1459,41 @@ private fun PlayerQueueButton(
             )
         }
     }
+}
+
+internal fun calculateQueueDurationSeconds(queueWindows: List<Timeline.Window>): Int =
+    queueWindows.sumOf { window ->
+        window.mediaItem.metadata?.duration?.coerceAtLeast(0) ?: 0
+    }
+
+internal fun MediaItem.resolveQueueMediaMetadata(): MediaMetadata {
+    metadata?.let { return it }
+    val mediaMeta = mediaMetadata
+    val resolvedTitle =
+        mediaMeta.title?.toString()?.takeIf { it.isNotBlank() }
+            ?: mediaMeta.displayTitle?.toString()?.takeIf { it.isNotBlank() }
+            ?: mediaId
+    val resolvedArtist =
+        mediaMeta.artist?.toString()?.takeIf { it.isNotBlank() }
+            ?: mediaMeta.subtitle?.toString()?.takeIf { it.isNotBlank() }
+    val resolvedAlbum = mediaMeta.albumTitle?.toString()?.takeIf { it.isNotBlank() }
+    val resolvedThumbnail =
+        mediaMeta.extras?.getString("artwork_uri")?.takeIf { it.isNotBlank() }
+            ?: mediaMeta.artworkUri?.toString()
+    return MediaMetadata(
+        id = mediaId,
+        title = resolvedTitle,
+        artists = resolvedArtist?.let { listOf(MediaMetadata.Artist(id = null, name = it)) } ?: emptyList(),
+        duration = 0,
+        thumbnailUrl = resolvedThumbnail,
+        album = resolvedAlbum?.let { MediaMetadata.Album(id = "", title = it) },
+    )
+}
+
+internal fun resolveRemainingSleepTimeMs(
+    durationMs: Long?,
+    positionMs: Long?,
+): Long {
+    if (durationMs == null || positionMs == null || durationMs <= 0L) return 0L
+    return (durationMs - positionMs).coerceAtLeast(0L)
 }

@@ -1,5 +1,7 @@
 package com.metrolist.music.recognition
 
+import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -7,12 +9,14 @@ import android.app.Service
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import timber.log.Timber
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.metrolist.music.MainActivity
 import com.metrolist.music.R
 import com.metrolist.shazamkit.models.RecognitionResult
@@ -33,6 +37,7 @@ class RecognitionForegroundService : Service() {
     private var recognitionJob: Job? = null
     private var statusJob: Job? = null
     private var keepNotificationOnStop = false
+    private var isForegroundStarted = false
     private var terminalStateHandled = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -55,14 +60,52 @@ class RecognitionForegroundService : Service() {
         Timber.tag(TAG).d("Service destroyed (keepNotification=%b)", keepNotificationOnStop)
         recognitionJob?.cancel()
         statusJob?.cancel()
+        MusicRecognitionService.cancel(MusicRecognitionService.OWNER_FOREGROUND_SERVICE)
         serviceScope.cancel()
         if (!keepNotificationOnStop) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopForegroundSafely(removeNotification = true)
         }
         super.onDestroy()
     }
 
     private fun startInForeground(): Boolean {
+        createNotificationChannel()
+        if (!MusicRecognitionService.hasRecordPermission(this)) {
+            Timber.tag(TAG).w("Microphone permission missing; cannot start microphone foreground service")
+            val permissionNotification =
+                buildNotification(
+                    title = getString(R.string.recognize_music),
+                    contentText = getString(R.string.widget_recognizer_error_permission),
+                    isTerminal = true,
+                    contentIntent = null,
+                    largeIcon = null,
+                    actionIntent = null,
+                    actionTitle = null,
+                )
+            val enteredForeground =
+                startForegroundSafely(
+                    notification = permissionNotification,
+                    includeMicrophoneType = false,
+                )
+            if (enteredForeground) {
+                val shouldKeepNotification = canPostNotifications()
+                keepNotificationOnStop = shouldKeepNotification
+                stopForegroundSafely(removeNotification = !shouldKeepNotification)
+            } else {
+                updateNotification(
+                    title = getString(R.string.recognize_music),
+                    contentText = getString(R.string.widget_recognizer_error_permission),
+                    isTerminal = true,
+                    contentIntent = null,
+                    largeIcon = null,
+                    actionIntent = null,
+                    actionTitle = null,
+                )
+            }
+            stopSelf()
+            return false
+        }
+        keepNotificationOnStop = false
         val notification =
             buildNotification(
                 title = getString(R.string.recognize_music),
@@ -74,8 +117,24 @@ class RecognitionForegroundService : Service() {
                 actionTitle = null,
             )
 
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (
+            !startForegroundSafely(
+                notification = notification,
+                includeMicrophoneType = true,
+            )
+        ) {
+            stopSelf()
+            return false
+        }
+        return true
+    }
+
+    private fun startForegroundSafely(
+        notification: Notification,
+        includeMicrophoneType: Boolean,
+    ): Boolean {
+        return try {
+            if (includeMicrophoneType && (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)) {
                 startForeground(
                     NOTIFICATION_ID,
                     notification,
@@ -84,23 +143,44 @@ class RecognitionForegroundService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
-            return true
+            isForegroundStarted = true
+            true
         } catch (foregroundTypeException: SecurityException) {
-            Timber.w(foregroundTypeException, "Unable to start microphone foreground service")
-            stopSelf()
-            return false
+            Timber.tag(TAG).w(foregroundTypeException, "Unable to start microphone foreground service")
+            false
         } catch (runtimeException: RuntimeException) {
-            if (
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                    runtimeException::class.java.name ==
-                    "android.app.ForegroundServiceStartNotAllowedException"
-            ) {
-                Timber.w(runtimeException, "Unable to start microphone foreground service")
-                stopSelf()
-                return false
+            if (isForegroundServiceStartException(runtimeException)) {
+                Timber.tag(TAG).w(runtimeException, "Unable to start microphone foreground service")
+                false
+            } else {
+                throw runtimeException
             }
-            throw runtimeException
         }
+    }
+
+    private fun isForegroundServiceStartException(error: RuntimeException): Boolean =
+        error is IllegalStateException ||
+            (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    error::class.java.name == "android.app.ForegroundServiceStartNotAllowedException"
+            )
+
+    private fun stopForegroundSafely(removeNotification: Boolean) {
+        if (!isForegroundStarted) return
+        isForegroundStarted = false
+        runCatching {
+            stopForeground(if (removeNotification) STOP_FOREGROUND_REMOVE else STOP_FOREGROUND_DETACH)
+        }.onFailure { error ->
+            Timber.tag(TAG).w(error, "Unable to stop foreground state cleanly")
+        }
+    }
+
+    private fun canPostNotifications(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
     }
 
     private fun startRecognitionIfNeeded() {
@@ -125,7 +205,11 @@ class RecognitionForegroundService : Service() {
 
         recognitionJob =
             serviceScope.launch {
-                val result = MusicRecognitionService.recognize(this@RecognitionForegroundService)
+                val result =
+                    MusicRecognitionService.recognize(
+                        context = this@RecognitionForegroundService,
+                        ownerId = MusicRecognitionService.OWNER_FOREGROUND_SERVICE,
+                    )
                 if (result is RecognitionStatus.Error &&
                     MusicRecognitionService.recognitionStatus.value !is RecognitionStatus.Error
                 ) {
@@ -212,18 +296,25 @@ class RecognitionForegroundService : Service() {
         actionIntent: PendingIntent?,
         actionTitle: String?,
     ) {
-        NotificationManagerCompat.from(this).notify(
-            NOTIFICATION_ID,
-            buildNotification(
-                title = title,
-                contentText = contentText,
-                isTerminal = isTerminal,
-                contentIntent = contentIntent,
-                largeIcon = largeIcon,
-                actionIntent = actionIntent,
-                actionTitle = actionTitle,
-            ),
-        )
+        if (!canPostNotifications()) {
+            return
+        }
+        try {
+            NotificationManagerCompat.from(this).notify(
+                NOTIFICATION_ID,
+                buildNotification(
+                    title = title,
+                    contentText = contentText,
+                    isTerminal = isTerminal,
+                    contentIntent = contentIntent,
+                    largeIcon = largeIcon,
+                    actionIntent = actionIntent,
+                    actionTitle = actionTitle,
+                ),
+            )
+        } catch (se: SecurityException) {
+            Timber.tag(TAG).w(se, "Unable to update recognition notification")
+        }
     }
 
     private fun buildNotification(
@@ -333,7 +424,7 @@ class RecognitionForegroundService : Service() {
     private fun finishWithPersistentResult() {
         Timber.tag(TAG).d("Finishing with persistent notification")
         keepNotificationOnStop = true
-        stopForeground(STOP_FOREGROUND_DETACH)
+        stopForegroundSafely(removeNotification = false)
         stopSelf()
     }
 
